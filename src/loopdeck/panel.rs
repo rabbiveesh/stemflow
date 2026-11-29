@@ -91,6 +91,8 @@ pub enum Item {
         enabled: bool,
         on: Option<bool>,
         ask: Option<Ask>,
+        /// Drawn to stand out (Live): a warm colour, not the toggles' accent.
+        accent: bool,
     },
     /// A menu item with a switch.
     Switch {
@@ -167,6 +169,7 @@ fn button(label: &str, line: impl Into<String>, enabled: bool) -> Item {
         enabled,
         on: None,
         ask: None,
+        accent: false,
     }
 }
 
@@ -177,6 +180,7 @@ fn toggle(label: &str, on: bool, verb: &str) -> Item {
         enabled: true,
         on: Some(on),
         ask: None,
+        accent: false,
     }
 }
 
@@ -242,6 +246,7 @@ pub fn build(l: &State, meter: u32, feel: f32, marks: &[Bookmark]) -> Panel {
         "strip",
         false,
         vec![
+            // the player's (the loop has its own, under it)
             button(
                 if l.song_playing { "Pause" } else { "Play" },
                 "loop playpause",
@@ -258,6 +263,7 @@ pub fn build(l: &State, meter: u32, feel: f32, marks: &[Bookmark]) -> Panel {
                     value: guess,
                     ok: s("Save"),
                 }),
+                accent: false,
             },
         ],
     );
@@ -266,7 +272,8 @@ pub fn build(l: &State, meter: u32, feel: f32, marks: &[Bookmark]) -> Panel {
     let info = if playing {
         let (whole, extra) = (beats / m, beats % m);
         format!(
-            "Looping {}{} of {m}/4 · {:.0} bpm · {:.1} s",
+            "{} {}{} of {m}/4 · {:.0} bpm · {:.1} s",
+            if l.held { "Paused ·" } else { "Looping" },
             plural(whole, "bar"),
             if extra > 0 {
                 format!(" + {}", plural(extra, "beat"))
@@ -297,7 +304,7 @@ pub fn build(l: &State, meter: u32, feel: f32, marks: &[Bookmark]) -> Panel {
     };
     row("hint", hint.is_empty(), vec![text(hint, Style::Small)]);
 
-    let mut grab: Vec<Item> = [1usize, 2, 4, 8]
+    let grab: Vec<Item> = [1usize, 2, 4, 8]
         .iter()
         .map(|&n| Item::Button {
             label: if n == 1 {
@@ -309,9 +316,9 @@ pub fn build(l: &State, meter: u32, feel: f32, marks: &[Bookmark]) -> Panel {
             enabled: true,
             on: Some(playing && l.bars == n),
             ask: None,
+            accent: false,
         })
         .collect();
-    grab.push(button("Live", "loop live", playing || l.tail || l.finding));
     row("grab", false, grab);
 
     row(
@@ -321,6 +328,24 @@ pub fn build(l: &State, meter: u32, feel: f32, marks: &[Bookmark]) -> Panel {
             edges: s("loop edges {a} {b}"),
             bar1: s("loop bar1 {beat}"),
         }],
+    );
+    // Everything that starts or stops what's heard, in one row under the loop.
+    let mut live = button("Live", "loop live", playing || l.tail || l.finding);
+    if let Item::Button { accent, .. } = &mut live {
+        *accent = true; // the way out: easy to find
+    }
+    row(
+        "transport",
+        false,
+        vec![
+            button(
+                if l.held { "Play" } else { "Pause" },
+                "loop playpause",
+                playing,
+            ),
+            button("From the top", "loop top", playing),
+            live,
+        ],
     );
 
     let units: Vec<Unit> = [Unit::Beat, Unit::Bar, Unit::Phrase].into();
@@ -447,18 +472,16 @@ pub fn build(l: &State, meter: u32, feel: f32, marks: &[Bookmark]) -> Panel {
                 enabled: true,
                 on: None,
                 ask: None,
+                accent: false,
             },
         ],
     );
-    // From the top; Repair plays the loop's part of the song again and lays the
+    // Repair plays the loop's part of the song again and lays the
     // loop on that (for a glitch in it).
     row(
         "actions",
         !playing,
-        vec![
-            button("From the top", "loop top", true),
-            button("Repair", "loop repair", true),
-        ],
+        vec![button("Repair", "loop repair", true)],
     );
     row(
         "stems_only",

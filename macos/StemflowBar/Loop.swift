@@ -273,6 +273,8 @@ final class ButtonWidget: Widget {
         self.j = j
         b.title = str(j, "label")
         b.isEnabled = j["enabled"] as? Bool ?? true
+        // one to stand out (Live): orange, not the toggles' blue
+        b.bezelColor = (j["accent"] as? Bool ?? false) ? .systemOrange : nil
         if let on = j["on"] as? Bool {
             b.setButtonType(.pushOnPushOff)
             b.state = on ? .on : .off

@@ -12,6 +12,8 @@ pub const RATE: i64 = 44_100;
 const TOLERANCE_MS: i64 = 600;
 /// How far into a new stretch a loop may begin.
 const EDGE_MS: i64 = 250;
+/// How far before a song's 0 its first beat (and a loop from it) may be.
+const SONG_START_SLACK_MS: i64 = 100;
 
 /// A recording, as the player names it.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -205,7 +207,15 @@ impl SongMap {
 
     fn contains(&self, i: usize, f: f64) -> bool {
         let s = &self.segments[i];
-        f >= s.start_frame() as f64 && (i == self.segments.len() - 1 || f <= s.last().frame as f64)
+        // A song's first beat may fall a moment before its 0 (the beats' timing, or
+        // the player's): a loop from it is still in the song.
+        let slack = if s.floor_ms == Some(0) {
+            (SONG_START_SLACK_MS * RATE / 1000) as f64
+        } else {
+            0.0
+        };
+        f >= s.start_frame() as f64 - slack
+            && (i == self.segments.len() - 1 || f <= s.last().frame as f64)
     }
 
     /// An anchor that maps all of frames [from, to], or None if a break lies between.

@@ -216,6 +216,8 @@ struct State {
     a: usize,
     b: usize,
     playing: bool,
+    /// Paused by the person: the loop stays where it is, silent.
+    held: bool,
     /// frames into the loop
     pos: usize,
     click: bool,
@@ -367,6 +369,7 @@ impl Looper {
                 a: 0,
                 b: 0,
                 playing: false,
+                held: false,
                 pos: 0,
                 click: false,
                 finding: false,
@@ -948,6 +951,7 @@ impl Looper {
             return;
         }
         st.playing = false;
+        st.held = false;
         let here = st
             .grid
             .as_ref()
@@ -973,6 +977,7 @@ impl Looper {
     pub fn stop(&self) {
         let mut st = self.state.lock().unwrap();
         st.playing = false;
+        st.held = false;
         st.tail = None;
         Self::forget_loop(&mut st);
     }
@@ -982,6 +987,7 @@ impl Looper {
         let mut st = self.state.lock().unwrap();
         if st.grid.is_some() && st.b > st.a && st.clip.is_some() {
             st.playing = true;
+            st.held = false;
             st.pos = 0;
             st.resync();
         }
@@ -989,6 +995,18 @@ impl Looper {
 
     pub fn playing(&self) -> bool {
         self.state.lock().unwrap().playing
+    }
+
+    /// Pause the loop where it is (silence), or play on from there.
+    pub fn set_held(&self, on: bool) {
+        let mut st = self.state.lock().unwrap();
+        st.held = on && st.playing;
+    }
+
+    /// The loop is paused (see `set_held`).
+    pub fn held(&self) -> bool {
+        let st = self.state.lock().unwrap();
+        st.playing && st.held
     }
 
     /// After a loop: the buffer playing on from it (see `go_live`).
@@ -1026,6 +1044,15 @@ impl Looper {
         let len = self.loop_len(&st);
         if len < 2 * XFADE {
             return None;
+        }
+        if st.held {
+            // silence, and the loop stays where it is
+            for i in 0..n {
+                write(&[0.0; CH], i, bass, band, second);
+            }
+            click[..n].fill(0.0);
+            let start = st.grid.as_ref().unwrap().beats[st.a].round() as i64;
+            return Some(start + st.pos as i64);
         }
         if !st.plain() {
             return self.read_stretched(&mut st, len, bass, band, second, click, n, advance);

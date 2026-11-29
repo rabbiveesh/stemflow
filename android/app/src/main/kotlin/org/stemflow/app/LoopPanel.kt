@@ -170,6 +170,11 @@ class LoopPanel(
             b.alpha = if (enabled) 1f else 0.4f
             if (compact) b.visibility = if (enabled) View.VISIBLE else View.GONE
             a.style(b, o.opt("on") == true, true)
+            if (o.optBoolean("accent")) {
+                // one to stand out (Live): warm, not the toggles' accent
+                b.background = a.rounded(a.live, 19)
+                b.setTextColor(Color.WHITE)
+            }
         }
     }
 

@@ -1026,6 +1026,7 @@ impl Core {
         match r {
             Ok(_) => {
                 self.started();
+                self.looper.set_held(false); // a new loop plays (an edit keeps a pause)
                 eprintln!("loop: bars found");
                 // fewer bars when the song (or a seek, or a pause) began since
                 let note = match got {
@@ -1108,6 +1109,7 @@ impl Core {
             }
         }
         self.started();
+        self.looper.set_held(false);
         eprintln!("loop: recalled {}", b.name);
         self.say("");
         self.mode = Mode::Looping { work: Work::Idle };
@@ -1249,6 +1251,14 @@ impl Core {
     }
 
     fn play_pause(&mut self) {
+        // a loop pauses where it is, and plays on from there (the player is
+        // paused for it anyway, or fetching unheard: that carries on)
+        if matches!(self.mode, Mode::Looping { .. }) && self.looper.playing() {
+            let on = !self.looper.held();
+            self.looper.set_held(on);
+            eprintln!("loop: {}", if on { "paused" } else { "playing on" });
+            return;
+        }
         if self.player_playing() {
             // this pause is all we're waiting on now: what we asked before (opening
             // a song, a seek) is called off, so the person playing it again counts
@@ -1383,6 +1393,7 @@ impl Core {
         let (speed, semis, keep_pitch) = self.speed;
         let mut s = State {
             playing: self.looper.playing(),
+            held: self.looper.held(),
             finding: self.looper.finding() || matches!(self.mode, Mode::Finding { .. }),
             tail: self.looper.tail_playing(),
             speed,

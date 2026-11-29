@@ -126,6 +126,8 @@ pub struct Deck {
 pub struct State {
     /// A loop is playing.
     pub playing: bool,
+    /// ...paused where it is.
+    pub held: bool,
     /// The bars are being found.
     pub finding: bool,
     /// After a loop: the buffer plays on from it until it reaches the live stream.
@@ -331,7 +333,7 @@ impl State {
     /// One JSON object, for the control socket and D-Bus.
     pub fn json(&self) -> String {
         serde_json::json!({
-            "playing": self.playing, "finding": self.finding, "tail": self.tail,
+            "playing": self.playing, "held": self.held, "finding": self.finding, "tail": self.tail,
             "bpm": (self.bpm * 10.0).round() / 10.0, "meter": self.meter, "bars": self.bars,
             "a": self.a, "b": self.b, "beats": self.beats,
             "length": (self.length * 1000.0).round() / 1000.0, "pos": (self.pos * 1000.0).round() / 1000.0,
