@@ -62,6 +62,8 @@ class MainActivity : Activity() {
     internal val ink = Color.rgb(0xea, 0xf2, 0xf7)
     internal val muted = Color.rgb(0x9f, 0xb6, 0xc6)
     internal val accent = Color.rgb(0x6c, 0xb4, 0xe8)
+    /// What stands out from the accent (the Live button).
+    internal val live = Color.rgb(0xe8, 0x7a, 0x3c)
     internal val onAccent = Color.rgb(0x06, 0x12, 0x1b)
     internal val bar = Color.rgb(0x0b, 0x14, 0x1b)
 

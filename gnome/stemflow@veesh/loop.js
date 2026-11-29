@@ -295,6 +295,8 @@ function widget(kind, sec) {
                 j = x;
                 b.label = j.label;
                 b.reactive = j.enabled !== false;
+                // one to stand out (Live): orange, not the toggles' highlight
+                b.style = j.accent ? `background-color: ${j.enabled !== false ? '#e66100' : 'rgba(230,97,0,0.35)'}; color: white;` : '';
                 b.toggle_mode = j.on !== null && j.on !== undefined;
                 if (b.toggle_mode)
                     b.set_checked(!!j.on);

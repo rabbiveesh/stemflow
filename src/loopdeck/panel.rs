@@ -91,6 +91,8 @@ pub enum Item {
         enabled: bool,
         on: Option<bool>,
         ask: Option<Ask>,
+        /// Drawn to stand out (Live): a warm colour, not the toggles' accent.
+        accent: bool,
     },
     /// A menu item with a switch.
     Switch {
@@ -167,6 +169,7 @@ fn button(label: &str, line: impl Into<String>, enabled: bool) -> Item {
         enabled,
         on: None,
         ask: None,
+        accent: false,
     }
 }
 
@@ -177,6 +180,7 @@ fn toggle(label: &str, on: bool, verb: &str) -> Item {
         enabled: true,
         on: Some(on),
         ask: None,
+        accent: false,
     }
 }
 
@@ -267,6 +271,7 @@ pub fn build(l: &State, meter: u32, feel: f32, marks: &[Bookmark]) -> Panel {
                     value: guess,
                     ok: s("Save"),
                 }),
+                accent: false,
             },
         ],
     );
@@ -319,9 +324,14 @@ pub fn build(l: &State, meter: u32, feel: f32, marks: &[Bookmark]) -> Panel {
             enabled: true,
             on: Some(playing && l.bars == n),
             ask: None,
+            accent: false,
         })
         .collect();
-    grab.push(button("Live", "loop live", playing || l.tail || l.finding));
+    let mut live = button("Live", "loop live", playing || l.tail || l.finding);
+    if let Item::Button { accent, .. } = &mut live {
+        *accent = true; // easy to find among the lengths
+    }
+    grab.push(live);
     row("grab", false, grab);
 
     row(
@@ -457,6 +467,7 @@ pub fn build(l: &State, meter: u32, feel: f32, marks: &[Bookmark]) -> Panel {
                 enabled: true,
                 on: None,
                 ask: None,
+                accent: false,
             },
         ],
     );
