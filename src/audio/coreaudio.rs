@@ -39,6 +39,7 @@ use std::time::Duration;
 const SYSTEM: AudioObjectID = kAudioObjectSystemObject as AudioObjectID;
 const GLOBAL: u32 = kAudioObjectPropertyScopeGlobal;
 const OUTPUT: u32 = kAudioObjectPropertyScopeOutput;
+const INPUT: u32 = kAudioObjectPropertyScopeInput;
 
 fn check(st: i32, what: &str) -> Result<()> {
     if st == 0 {
@@ -188,12 +189,14 @@ fn stream_channels(dev: AudioObjectID, scope: u32) -> Result<Vec<u32>> {
 }
 
 struct Device {
+    id: AudioObjectID,
     uid: String,
     name: String,
 }
 
 fn device(id: AudioObjectID) -> Result<Device> {
     Ok(Device {
+        id,
         uid: get_string(id, kAudioDevicePropertyDeviceUID)?,
         name: get_string(id, kAudioObjectPropertyName).unwrap_or_default(),
     })
@@ -510,6 +513,53 @@ impl Playback for Play {
     }
 }
 
+/// Turn off, for our IOProc, the aggregate's input streams that belong to the
+/// output device (a headset's microphone) and keep only the tap's, which come
+/// after them. Reading a Bluetooth headset's mic switches it from A2DP into call
+/// mode (HFP: mono, 16-24 kHz), so the music would come back sounding like a
+/// phone call.
+fn mute_device_inputs(
+    agg: AudioObjectID,
+    proc_id: AudioDeviceIOProcID,
+    out: &Device,
+) -> Result<()> {
+    let total = stream_channels(agg, INPUT)?.len();
+    let mic = stream_channels(out.id, INPUT).unwrap_or_default().len();
+    if mic == 0 || total == 0 {
+        return Ok(());
+    }
+    // Whatever the counts say, leave the last stream (the tap) on.
+    let off = mic.min(total - 1);
+    let f = proc_id.ok_or_else(|| anyhow!("no IOProc"))?;
+    let head = std::mem::offset_of!(AudioHardwareIOProcStreamUsage, mStreamIsOn);
+    let size = head + 4 * total;
+    // u64 words keep the pointer at the front aligned.
+    let mut buf = vec![0u64; size.div_ceil(8)];
+    unsafe {
+        let u = buf.as_mut_ptr() as *mut AudioHardwareIOProcStreamUsage;
+        std::ptr::addr_of_mut!((*u).mIOProc).write(NonNull::new_unchecked(f as *mut c_void));
+        std::ptr::addr_of_mut!((*u).mNumberStreams).write(total as u32);
+        let on = (buf.as_mut_ptr() as *mut u8).add(head) as *mut u32;
+        for i in 0..total {
+            on.add(i).write((i >= off) as u32);
+        }
+    }
+    let a = addr(kAudioDevicePropertyIOProcStreamUsage, INPUT);
+    check(
+        unsafe {
+            AudioObjectSetPropertyData(
+                agg,
+                NonNull::from(&a),
+                0,
+                null(),
+                size as u32,
+                NonNull::new_unchecked(buf.as_mut_ptr().cast()),
+            )
+        },
+        "turning off the output device's microphone",
+    )
+}
+
 /// The tap, the aggregate device and its IOProc, torn down in reverse on drop.
 struct Route {
     tap: AudioObjectID,
@@ -676,6 +726,7 @@ pub fn open(grab: &str, output: Option<String>, _name: &str, play_frames: usize)
         },
         "creating the IOProc",
     )
+    .and_then(|_| mute_device_inputs(agg, proc_id, &out))
     .and_then(|_| {
         check(
             unsafe { AudioDeviceStart(agg, proc_id) },
