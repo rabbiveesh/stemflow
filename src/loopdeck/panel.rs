@@ -246,20 +246,12 @@ pub fn build(l: &State, meter: u32, feel: f32, marks: &[Bookmark]) -> Panel {
         "strip",
         false,
         vec![
-            // the loop's, while one plays; else the player's
-            if playing {
-                button(
-                    if l.held { "Play" } else { "Pause" },
-                    "loop playpause",
-                    true,
-                )
-            } else {
-                button(
-                    if l.song_playing { "Pause" } else { "Play" },
-                    "loop playpause",
-                    !l.title.is_empty(),
-                )
-            },
+            // the player's (the loop has its own, under it)
+            button(
+                if l.song_playing { "Pause" } else { "Play" },
+                "loop playpause",
+                !l.title.is_empty() && !playing,
+            ),
             Item::Button {
                 label: s("Save…"),
                 send: one("loop save {name}"),
@@ -312,7 +304,7 @@ pub fn build(l: &State, meter: u32, feel: f32, marks: &[Bookmark]) -> Panel {
     };
     row("hint", hint.is_empty(), vec![text(hint, Style::Small)]);
 
-    let mut grab: Vec<Item> = [1usize, 2, 4, 8]
+    let grab: Vec<Item> = [1usize, 2, 4, 8]
         .iter()
         .map(|&n| Item::Button {
             label: if n == 1 {
@@ -327,11 +319,6 @@ pub fn build(l: &State, meter: u32, feel: f32, marks: &[Bookmark]) -> Panel {
             accent: false,
         })
         .collect();
-    let mut live = button("Live", "loop live", playing || l.tail || l.finding);
-    if let Item::Button { accent, .. } = &mut live {
-        *accent = true; // easy to find among the lengths
-    }
-    grab.push(live);
     row("grab", false, grab);
 
     row(
@@ -341,6 +328,24 @@ pub fn build(l: &State, meter: u32, feel: f32, marks: &[Bookmark]) -> Panel {
             edges: s("loop edges {a} {b}"),
             bar1: s("loop bar1 {beat}"),
         }],
+    );
+    // Everything that starts or stops what's heard, in one row under the loop.
+    let mut live = button("Live", "loop live", playing || l.tail || l.finding);
+    if let Item::Button { accent, .. } = &mut live {
+        *accent = true; // the way out: easy to find
+    }
+    row(
+        "transport",
+        false,
+        vec![
+            button(
+                if l.held { "Play" } else { "Pause" },
+                "loop playpause",
+                playing,
+            ),
+            button("From the top", "loop top", playing),
+            live,
+        ],
     );
 
     let units: Vec<Unit> = [Unit::Beat, Unit::Bar, Unit::Phrase].into();
@@ -471,15 +476,12 @@ pub fn build(l: &State, meter: u32, feel: f32, marks: &[Bookmark]) -> Panel {
             },
         ],
     );
-    // From the top; Repair plays the loop's part of the song again and lays the
+    // Repair plays the loop's part of the song again and lays the
     // loop on that (for a glitch in it).
     row(
         "actions",
         !playing,
-        vec![
-            button("From the top", "loop top", true),
-            button("Repair", "loop repair", true),
-        ],
+        vec![button("Repair", "loop repair", true)],
     );
     row(
         "stems_only",
