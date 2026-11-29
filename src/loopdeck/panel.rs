@@ -242,11 +242,20 @@ pub fn build(l: &State, meter: u32, feel: f32, marks: &[Bookmark]) -> Panel {
         "strip",
         false,
         vec![
-            button(
-                if l.song_playing { "Pause" } else { "Play" },
-                "loop playpause",
-                !l.title.is_empty() && !playing,
-            ),
+            // the loop's, while one plays; else the player's
+            if playing {
+                button(
+                    if l.held { "Play" } else { "Pause" },
+                    "loop playpause",
+                    true,
+                )
+            } else {
+                button(
+                    if l.song_playing { "Pause" } else { "Play" },
+                    "loop playpause",
+                    !l.title.is_empty(),
+                )
+            },
             Item::Button {
                 label: s("Save…"),
                 send: one("loop save {name}"),
@@ -266,7 +275,8 @@ pub fn build(l: &State, meter: u32, feel: f32, marks: &[Bookmark]) -> Panel {
     let info = if playing {
         let (whole, extra) = (beats / m, beats % m);
         format!(
-            "Looping {}{} of {m}/4 · {:.0} bpm · {:.1} s",
+            "{} {}{} of {m}/4 · {:.0} bpm · {:.1} s",
+            if l.held { "Paused ·" } else { "Looping" },
             plural(whole, "bar"),
             if extra > 0 {
                 format!(" + {}", plural(extra, "beat"))

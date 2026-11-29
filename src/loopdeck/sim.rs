@@ -694,6 +694,49 @@ mod tests {
         assert!(h.iter().all(|x| x.is_none()), "{h:?}");
     }
 
+    /// Pause in a loop (asked for on the Mac, 2026-11-29): silence, the loop
+    /// stays where it is, the player stays paused; Play goes on from there.
+    #[test]
+    fn a_loop_pauses_and_plays_on() {
+        let mut s = two_songs();
+        s.play();
+        s.run(40_000);
+        s.cmd("4");
+        s.run(10_000);
+        assert!(!s.player().2);
+        s.cmd("playpause");
+        s.run(3_000);
+        let st = s.core.state();
+        assert!(st.playing && st.held, "{st:?}");
+        assert_eq!(s.core.mode_name(), "looping");
+        assert!(
+            heard_since(&s, 2_900).iter().all(|h| h.is_none()),
+            "silence"
+        );
+        assert!(!s.player().2, "the player stays paused");
+        let before = s.heard.iter().rev().find_map(|h| h.1).unwrap();
+        s.cmd("playpause");
+        s.run(100);
+        let st = s.core.state();
+        assert!(st.playing && !st.held, "{st:?}");
+        let after = s.now_heard().unwrap();
+        assert_eq!(after.0, before.0);
+        assert!((after.1 - before.1).abs() < 200, "{before:?} -> {after:?}");
+        assert!(!s.player().2);
+        // an edit while paused keeps the pause (more bars too); From the top plays
+        s.cmd("playpause");
+        s.cmd("move 0 4");
+        s.run(20_000);
+        let st = s.core.state();
+        assert!(st.held && st.beats == 20, "{st:?}");
+        s.cmd("2");
+        s.run(500);
+        assert!(s.core.state().held && s.now_heard().is_none());
+        s.cmd("top");
+        s.run(500);
+        assert!(!s.core.state().held && s.now_heard().is_some());
+    }
+
     /// Saved, then another song, then recalled: the player goes back there and the
     /// same loop plays.
     #[test]
@@ -831,7 +874,7 @@ mod random {
                 "the mode says looping exactly when a loop plays"
             );
             let heard = s.now_heard();
-            if mode == "looping" && stepped {
+            if mode == "looping" && stepped && !st.held {
                 // a loop is music: never a pause in it, never before the song
                 prop_assert!(heard.is_some(), "silence in a loop at {}", s.t);
                 if st.loop_from >= 0 {
@@ -984,6 +1027,20 @@ mod random {
             }
         }
         Ok(())
+    }
+
+    /// A loop moved back to a song's first beat, a moment before its 0, fell out of
+    /// the song map (so it couldn't be saved or extended). Found by these sessions.
+    #[test]
+    fn a_loop_from_a_songs_first_beat_stays_in_the_song() {
+        session(vec![
+            Act::Skip,
+            Act::Skip,
+            Act::Loop(1),
+            Act::Loop(1),
+            Act::Move(-1, 0),
+        ])
+        .unwrap();
     }
 
     proptest! {
