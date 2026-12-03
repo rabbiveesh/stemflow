@@ -31,6 +31,8 @@ import java.io.DataInputStream
 import java.io.IOException
 import java.net.InetAddress
 import java.net.ServerSocket
+import java.net.Socket
+import java.net.SocketTimeoutException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.concurrent.LinkedBlockingQueue
@@ -685,20 +687,34 @@ class CaptureService : Service() {
         try {
             ServerSocket(HELPER_PORT, 1, InetAddress.getLoopbackAddress()).use { server ->
                 serverSocket = server
-                if (Shizu.granted()) {
-                    status = "Starting the capture helper…"
-                    // The chosen player, or all media playback except our own output.
-                    val app = Sources.current(this)
-                    Log.i(TAG, "capturing ${app?.pkg ?: "all media"}")
-                    Shizu.start(
-                        this, HELPER_PORT,
-                        if (app != null) intArrayOf(app.uid) else IntArray(0), intArrayOf(Process.myUid()),
-                    )
-                } else {
-                    status = "Waiting for the capture helper\n${Shizu.state()}"
+                // Shizuku may not be running yet (it needs starting again after every
+                // reboot): wait for it, and start the helper as soon as it's there.
+                // Before, a switch-on without Shizuku waited for good (2026-12-01).
+                var started = false
+                server.soTimeout = 1000
+                var conn: Socket? = null
+                while (running && conn == null) {
+                    if (!started && Shizu.granted()) {
+                        started = true
+                        status = "Starting the capture helper…"
+                        // The chosen player, or all media playback except our own output.
+                        val app = Sources.current(this)
+                        Log.i(TAG, "capturing ${app?.pkg ?: "all media"}")
+                        Shizu.start(
+                            this, HELPER_PORT,
+                            if (app != null) intArrayOf(app.uid) else IntArray(0), intArrayOf(Process.myUid()),
+                        )
+                        Log.i(TAG, "${status.lineSequence().first()} (port $HELPER_PORT)")
+                    } else if (!started) {
+                        val s = "Waiting for the capture helper\n${Shizu.state()}"
+                        if (s != status) {
+                            status = s
+                            Log.i(TAG, "${s.replace('\n', ':')} (port $HELPER_PORT)")
+                        }
+                    }
+                    conn = try { server.accept() } catch (_: SocketTimeoutException) { null }
                 }
-                Log.i(TAG, "${status.lineSequence().first()} (port $HELPER_PORT)")
-                server.accept().use { sock ->
+                (conn ?: return).use { sock ->
                     Log.i(TAG, "helper connected")
                     status = "Buffering…"
                     val input = DataInputStream(sock.getInputStream())

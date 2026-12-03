@@ -9,7 +9,7 @@
 //! sequences of what a person might do at it and checks the rules after each step.
 
 use super::command::Command;
-use super::core::{Core, Event};
+use super::core::{Core, Event, Job};
 use super::{Io, Now, Source};
 use crate::beats::{BeatModel, Settings, MELS};
 use crate::looper::Looper;
@@ -185,6 +185,9 @@ pub struct Sim {
     pub heard: Vec<(i64, Option<(usize, i64)>)>,
     pub s: Settings,
     noise: u32,
+    /// Some: the slow jobs wait here until `finish_jobs`, as they take a while in
+    /// the app (20 s and more for a long loop on the phone).
+    pub held: Option<Vec<(u64, Job)>>,
 }
 
 impl Sim {
@@ -220,6 +223,7 @@ impl Sim {
                 ..Settings::default()
             },
             noise: 12345,
+            held: None,
         }
     }
 
@@ -330,8 +334,21 @@ impl Sim {
 
     fn event(&mut self, ev: Event) {
         let jobs = self.core.on(self.t, ev);
+        if let Some(h) = &mut self.held {
+            h.extend(jobs);
+            return;
+        }
         // the slow jobs, done at once (they take a second or so in the app)
         for (id, j) in jobs {
+            let starts = j.starts();
+            let r = j.run(&self.looper);
+            self.event(Event::Done { id, starts, r });
+        }
+    }
+
+    /// Run the jobs held back so far, in order, and stop holding them.
+    pub fn finish_jobs(&mut self) {
+        for (id, j) in self.held.take().unwrap_or_default() {
             let starts = j.starts();
             let r = j.run(&self.looper);
             self.event(Event::Done { id, starts, r });
@@ -407,6 +424,56 @@ mod tests {
 
     /// A loop, Live, then 16 s of buffer behind the player: switching songs in the
     /// player must be heard at once, not after the old song's buffered music.
+    #[test]
+    fn pressing_loop_again_while_finding_doesnt_find_again() {
+        let mut s = two_songs();
+        s.play();
+        s.run(40_000);
+        s.held = Some(Vec::new());
+        s.cmd("8");
+        s.run(2_000);
+        s.cmd("8");
+        s.run(2_000);
+        assert_eq!(
+            s.held.as_ref().unwrap().len(),
+            1,
+            "one search for both presses"
+        );
+        s.finish_jobs();
+        assert_eq!(s.core.mode_name(), "looping", "{}", s.status());
+        assert_eq!(s.core.state().beats, 32);
+    }
+
+    #[test]
+    fn fewer_bars_pressed_while_finding_makes_the_loop_shorter() {
+        let mut s = two_songs();
+        s.play();
+        s.run(40_000);
+        s.held = Some(Vec::new());
+        s.cmd("8");
+        s.run(1_000);
+        s.cmd("4");
+        assert_eq!(s.held.as_ref().unwrap().len(), 1);
+        s.finish_jobs();
+        assert_eq!(s.core.mode_name(), "looping", "{}", s.status());
+        assert_eq!(s.core.state().beats, 16);
+    }
+
+    #[test]
+    fn more_bars_pressed_while_finding_finds_them() {
+        let mut s = two_songs();
+        s.play();
+        s.run(40_000);
+        s.held = Some(Vec::new());
+        s.cmd("4");
+        s.run(1_000);
+        s.cmd("8");
+        assert_eq!(s.held.as_ref().unwrap().len(), 2);
+        s.finish_jobs();
+        assert_eq!(s.core.mode_name(), "looping", "{}", s.status());
+        assert_eq!(s.core.state().beats, 32);
+    }
+
     #[test]
     fn a_skip_after_live_is_heard_at_once() {
         let mut s = two_songs();
