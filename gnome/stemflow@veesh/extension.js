@@ -674,8 +674,21 @@ const KEYS = ['slide-left', 'slide-right', 'toggle-solo', 'toggle-nobass', 'togg
 function init() {
 }
 
+// The extension dir is a symlink into the repo, so a pull can bring new JS that
+// reads a key the compiled schema (gschemas.compiled, built by install.sh, not
+// tracked) doesn't have yet. GSettings aborts the whole gnome-shell process on
+// an unknown key, so check them all first and refuse to load instead.
+const SETTING_KEYS = [...KEYS, 'advanced', 'experiments'];
+
 function enable() {
     settings = ExtensionUtils.getSettings();
+    const missing = SETTING_KEYS.filter(k => !settings.settings_schema.has_key(k));
+    if (missing.length) {
+        logError(new Error(`stemflow: compiled schema lacks ${missing.join(', ')}; ` +
+            'rerun gnome/install.sh (glib-compile-schemas). Not loading.'));
+        settings = null;
+        return;
+    }
     indicator = new Indicator(settings);
     Main.panel.addToStatusArea('stemflow', indicator);
     const actions = {
@@ -692,6 +705,8 @@ function enable() {
 }
 
 function disable() {
+    if (!indicator)
+        return;
     for (const k of KEYS)
         Main.wm.removeKeybinding(k);
     indicator.destroy();
