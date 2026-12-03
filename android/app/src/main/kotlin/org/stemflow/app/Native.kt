@@ -13,6 +13,9 @@ object Native {
 
     const val GPU_FP16 = 2
 
+    /** Our stderr, which Android throws away, as a pipe: its read end, or -1. */
+    @JvmStatic external fun stderrPipe(): Int
+
     @JvmStatic external fun engineNew(path: String, gpu: Int, hop: Float, lookahead: Float, xfade: Float): Long
     @JvmStatic external fun engineFree(h: Long)
     @JvmStatic external fun engineHop(h: Long): Int

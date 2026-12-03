@@ -827,3 +827,39 @@ pub extern "system" fn Java_org_stemflow_app_Native_engineStems(
 ) -> jint {
     unsafe { &*(h as *const Engine) }.stems() as jint
 }
+
+/// Send this process's stderr into a pipe and return its read end (-1 if that
+/// failed, or off Android), for the app to log line by line. Android throws stderr
+/// away, and the shared code (the loop deck, the looper, the song map) says what it
+/// does there: the phone's log had none of it, not even why a loop failed
+/// (2026-12-02). Once per process; a second call returns -1.
+#[no_mangle]
+pub extern "system" fn Java_org_stemflow_app_Native_stderrPipe(
+    _env: JNIEnv,
+    _class: JClass,
+) -> jint {
+    #[cfg(target_os = "android")]
+    {
+        static DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if DONE.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            return -1;
+        }
+        let mut fds = [0 as libc::c_int; 2];
+        unsafe {
+            if libc::pipe(fds.as_mut_ptr()) != 0 {
+                return -1;
+            }
+            if libc::dup2(fds[1], 2) < 0 {
+                libc::close(fds[0]);
+                libc::close(fds[1]);
+                return -1;
+            }
+            libc::close(fds[1]);
+        }
+        fds[0]
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        -1
+    }
+}

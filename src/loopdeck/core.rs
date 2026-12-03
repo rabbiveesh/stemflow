@@ -33,6 +33,9 @@ const SETTLE_MS: i64 = 1_500;
 /// The most song time one fetch can ask for at once (ms): what's wanted must lie
 /// within the newest minute of music (see `covering`), with room to spare.
 const REACH_MS: i64 = 50_000;
+/// How long the newest input frame told runs on in real time (ms): a separator hop
+/// on the phone, with room for a slow run.
+const INPUT_RUNS_ON_MS: i64 = 3_000;
 
 pub enum Event {
     /// The clock moved on (waits and time-outs).
@@ -137,8 +140,9 @@ impl Job {
 enum Mode {
     /// The live stream (or, after a loop, the buffer playing on from it).
     Live,
-    /// Finding the bars for a new loop.
-    Finding { job: u64, bars: usize },
+    /// Finding the bars for a new loop: `asked` is what the job looks for, `bars`
+    /// what the loop is to be (pressed again for fewer meanwhile).
+    Finding { job: u64, asked: usize, bars: usize },
     /// A loop plays.
     Looping { work: Work },
     /// A bookmark is on its way: the player goes there, then the loop is laid.
@@ -419,10 +423,24 @@ impl Core {
         self.source.play();
     }
 
+    /// Buffer frame of the newest input now. The phone tells it once per separator
+    /// hop (2 s), so it runs on in real time from when it was told; read as it was,
+    /// the player's position jumped against it between most of its answers, and
+    /// every jump broke the song map (2026-12-02: no loop after two minutes of a
+    /// song). Not further than a hop and a bit: input that stops is not made up.
+    fn input_now(&self) -> i64 {
+        let f = self.io.input.load(Ordering::Relaxed);
+        let at = self.io.input_at.load(Ordering::Relaxed);
+        if f < 0 || at < 0 {
+            return f;
+        }
+        f + (self.t - at).clamp(0, INPUT_RUNS_ON_MS) * SRATE / 1000
+    }
+
     /// The player said `n`: map the buffer to the song, and catch what it did that
     /// we didn't ask for.
     fn player(&mut self, n: Option<Now>) {
-        let f = self.io.input.load(Ordering::Relaxed);
+        let f = self.input_now();
         let was = self.player_playing();
         let mut ext = None;
         if let Some(n) = n.as_ref().filter(|n| n.playing && f >= 0) {
@@ -999,7 +1017,12 @@ impl Core {
     fn done(&mut self, id: u64, starts: bool, r: Result<bool>) {
         let mode = std::mem::replace(&mut self.mode, Mode::Live);
         self.mode = match mode {
-            Mode::Finding { job, bars } if job == id => self.found(r, bars),
+            Mode::Finding { job, asked, bars } if job == id => {
+                if r.is_ok() && bars < asked {
+                    self.looper.set_bars(bars);
+                }
+                self.found(r, bars)
+            }
             Mode::Looping {
                 work: Work::Job(j, then),
             } if j == id => {
@@ -1120,6 +1143,17 @@ impl Core {
     fn command(&mut self, c: Command, s: Settings) {
         match c {
             Command::Bars(n) => {
+                if let Mode::Finding { asked, bars, .. } = &mut self.mode {
+                    // Pressed again while the bars are being found (it takes 20 s or
+                    // more on the phone): the search under way covers it, unless more
+                    // bars are wanted. Before, every press started a search of its own
+                    // after the one before, so the loop came twice as late
+                    // (2026-12-02).
+                    if n <= *asked {
+                        *bars = n;
+                        return;
+                    }
+                }
                 if self.looper.playing() {
                     self.looper.set_bars(n);
                     self.say("");
@@ -1224,7 +1258,11 @@ impl Core {
             bars,
             s,
         });
-        self.mode = Mode::Finding { job, bars };
+        self.mode = Mode::Finding {
+            job,
+            asked: bars,
+            bars,
+        };
     }
 
     /// Back to the live stream. If we paused the player, the music carries on from

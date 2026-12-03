@@ -176,6 +176,19 @@ pub fn set_state_dir(dir: PathBuf) {
     let _ = STATE_DIR.set(dir);
 }
 
+/// Tests: keep stemflow's state in one temporary folder for the whole run. The
+/// environment is the process's, so tests that each set their own folder moved
+/// one another's state mid-test (a bookmark saved in one folder, looked for in
+/// the other).
+#[cfg(test)]
+pub fn use_test_state_dir() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let d = std::env::temp_dir().join(format!("stemflow-test-{}", std::process::id()));
+        std::env::set_var("XDG_STATE_HOME", d);
+    });
+}
+
 /// Where stemflow keeps its state.
 pub fn state_dir() -> Option<PathBuf> {
     if let Some(d) = STATE_DIR.get() {
@@ -220,8 +233,14 @@ pub fn all() -> Vec<Bookmark> {
     load().into_iter().filter_map(|(_, b)| b).collect()
 }
 
+/// One rewrite at a time: two at once (a save from the deck while the panel renames,
+/// or tests side by side) shared the temporary file, and the later one's rename lost
+/// the earlier one's bookmark, or left half-written JSON that the next read set aside.
+static EDITING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// Rewrite the file: each entry through `f` (None drops it), unparsed ones kept.
 fn edit(extra: Option<&Bookmark>, f: impl Fn(Bookmark) -> Option<Bookmark>) -> Result<()> {
+    let _one = EDITING.lock().unwrap_or_else(|e| e.into_inner());
     let mut out = Vec::new();
     for (o, b) in load() {
         match b {

@@ -87,6 +87,9 @@ pub struct Io {
     pub heard: AtomicI64,
     /// Buffer frame of the newest input (what the player is at now), -1 unknown.
     pub input: AtomicI64,
+    /// When `input` was told (ms on the deck's clock), -1 unknown: the input runs
+    /// on in real time from there (see `Core::input_now`).
+    pub input_at: AtomicI64,
     /// Frames between the looper's read position and the speakers, so a drawn
     /// playhead follows the ears.
     pub lag: AtomicI64,
@@ -101,6 +104,7 @@ impl Io {
         Io {
             heard: AtomicI64::new(-1),
             input: AtomicI64::new(-1),
+            input_at: AtomicI64::new(-1),
             lag: AtomicI64::new(0),
             speed: AtomicU32::new(1f32.to_bits()),
             stems_only: AtomicBool::new(load_stems_only()),
@@ -233,6 +237,8 @@ impl Deck {
 
     /// The worker: buffer frame `frame` is the newest input, what plays now.
     pub fn set_input(&self, frame: i64) {
+        let t = self.epoch.elapsed().as_millis() as i64;
+        self.io.input_at.store(t, Ordering::Relaxed);
         self.io.input.store(frame, Ordering::Relaxed);
     }
 
