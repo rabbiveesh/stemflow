@@ -33,6 +33,9 @@ const SETTLE_MS: i64 = 1_500;
 /// The most song time one fetch can ask for at once (ms): what's wanted must lie
 /// within the newest minute of music (see `covering`), with room to spare.
 const REACH_MS: i64 = 50_000;
+/// How long the newest input frame told runs on in real time (ms): a separator hop
+/// on the phone, with room for a slow run.
+const INPUT_RUNS_ON_MS: i64 = 3_000;
 
 pub enum Event {
     /// The clock moved on (waits and time-outs).
@@ -420,10 +423,24 @@ impl Core {
         self.source.play();
     }
 
+    /// Buffer frame of the newest input now. The phone tells it once per separator
+    /// hop (2 s), so it runs on in real time from when it was told; read as it was,
+    /// the player's position jumped against it between most of its answers, and
+    /// every jump broke the song map (2026-12-02: no loop after two minutes of a
+    /// song). Not further than a hop and a bit: input that stops is not made up.
+    fn input_now(&self) -> i64 {
+        let f = self.io.input.load(Ordering::Relaxed);
+        let at = self.io.input_at.load(Ordering::Relaxed);
+        if f < 0 || at < 0 {
+            return f;
+        }
+        f + (self.t - at).clamp(0, INPUT_RUNS_ON_MS) * SRATE / 1000
+    }
+
     /// The player said `n`: map the buffer to the song, and catch what it did that
     /// we didn't ask for.
     fn player(&mut self, n: Option<Now>) {
-        let f = self.io.input.load(Ordering::Relaxed);
+        let f = self.input_now();
         let was = self.player_playing();
         let mut ext = None;
         if let Some(n) = n.as_ref().filter(|n| n.playing && f >= 0) {

@@ -188,6 +188,9 @@ pub struct Sim {
     /// Some: the slow jobs wait here until `finish_jobs`, as they take a while in
     /// the app (20 s and more for a long loop on the phone).
     pub held: Option<Vec<(u64, Job)>>,
+    /// How often the newest input frame is told to the deck (0: every step). The
+    /// phone tells it once per separator hop, 2 s.
+    pub input_every_ms: i64,
 }
 
 impl Sim {
@@ -224,6 +227,7 @@ impl Sim {
             },
             noise: 12345,
             held: None,
+            input_every_ms: 0,
         }
     }
 
@@ -290,9 +294,9 @@ impl Sim {
         let (bass, band, live) = self.music();
         self.looper.push(&bass, &band, &[]);
         let total = self.looper.total() as i64;
-        self.io
-            .input
-            .store(total, std::sync::atomic::Ordering::Relaxed);
+        if self.input_every_ms == 0 || self.t % self.input_every_ms == 0 {
+            self.set_input(total);
+        }
         let (mut lb, mut lr, mut lc) = (
             vec![0f32; 2 * BLOCK],
             vec![0f32; 2 * BLOCK],
@@ -344,6 +348,17 @@ impl Sim {
             let r = j.run(&self.looper);
             self.event(Event::Done { id, starts, r });
         }
+    }
+
+    /// `frame` is the newest input: the end of the block being played, so as of
+    /// the end of this step.
+    fn set_input(&mut self, frame: i64) {
+        self.io
+            .input_at
+            .store(self.t + STEP_MS, std::sync::atomic::Ordering::Relaxed);
+        self.io
+            .input
+            .store(frame, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// Run the jobs held back so far, in order, and stop holding them.
@@ -424,6 +439,21 @@ mod tests {
 
     /// A loop, Live, then 16 s of buffer behind the player: switching songs in the
     /// player must be heard at once, not after the old song's buffered music.
+    #[test]
+    fn a_loop_works_when_the_input_is_told_once_a_hop() {
+        // The phone tells the deck the newest input once per separator hop (2 s),
+        // while the player is asked every second: the song map saw a jump between
+        // most pairs of anchors, and after two minutes of a song a loop said "not
+        // enough of this song yet" (2026-12-02).
+        let mut s = two_songs();
+        s.input_every_ms = 2_000;
+        s.play();
+        s.run(60_000);
+        s.cmd("8");
+        assert_eq!(s.core.mode_name(), "looping", "{}", s.status());
+        assert_eq!(s.core.state().beats, 32);
+    }
+
     #[test]
     fn pressing_loop_again_while_finding_doesnt_find_again() {
         let mut s = two_songs();
@@ -808,8 +838,7 @@ mod tests {
     /// same loop plays.
     #[test]
     fn a_bookmark_comes_back() {
-        let dir = std::env::temp_dir().join(format!("stemflow-sim-{}", std::process::id()));
-        std::env::set_var("XDG_STATE_HOME", &dir);
+        crate::bookmarks::use_test_state_dir();
         let mut s = two_songs();
         s.play();
         s.run(40_000);
@@ -874,7 +903,7 @@ mod tests {
             (st.loop_from - b.start_ms).abs() < 60 && (st.loop_to - b.end_ms).abs() < 60,
             "{st:?} {b:?}"
         );
-        let _ = std::fs::remove_dir_all(dir);
+        let _ = crate::bookmarks::remove(b.created);
     }
 }
 

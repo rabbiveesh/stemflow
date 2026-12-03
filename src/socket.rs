@@ -258,7 +258,7 @@ mod tests {
             beats: false,
         };
         // Levels are saved on change; keep that out of the real state dir.
-        std::env::set_var("XDG_STATE_HOME", std::env::temp_dir().join("stemflow-test"));
+        crate::bookmarks::use_test_state_dir();
         request("snap solo", &ctl, &info).unwrap();
         assert_eq!(ctl.balance(), -1.0);
         request("set balance 0.5", &ctl, &info).unwrap();

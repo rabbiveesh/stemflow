@@ -2,6 +2,7 @@ package org.stemflow.app
 
 import android.content.Context
 import android.content.pm.ApplicationInfo
+import android.os.ParcelFileDescriptor
 import java.io.File
 import java.io.FileWriter
 import java.text.SimpleDateFormat
@@ -29,12 +30,34 @@ object Log {
 
     /** Start writing the file (debug builds only); safe to call more than once. */
     @Synchronized fun init(c: Context) {
+        stderr()
         if (dir != null) return
         if (c.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE == 0) return
         val d = File(c.filesDir, "logs").apply { mkdirs() }
         dir = d
         Thread({ writer(d) }, "stemflow-log").apply { isDaemon = true; priority = Thread.MIN_PRIORITY; start() }
         i(CaptureService.TAG, "log file: ${File(d, "stemflow.log").path}")
+    }
+
+    /**
+     * What the Rust core prints (the loop deck, the looper, the song map: why a loop
+     * failed, where the song broke) goes to stderr, which Android drops: log it here
+     * too, line by line.
+     */
+    private var stderrRead = false
+    private fun stderr() {
+        if (stderrRead) return
+        stderrRead = true
+        val fd = try { Native.stderrPipe() } catch (_: Throwable) { -1 }
+        if (fd < 0) return
+        Thread({
+            try {
+                ParcelFileDescriptor.AutoCloseInputStream(ParcelFileDescriptor.adoptFd(fd))
+                    .bufferedReader().forEachLine { i(CaptureService.TAG, it) }
+            } catch (e: Exception) {
+                android.util.Log.e(CaptureService.TAG, "stderr stopped: ${e.message}")
+            }
+        }, "stemflow-stderr").apply { isDaemon = true; start() }
     }
 
     fun i(tag: String, msg: String): Int { keep('I', tag, msg); return android.util.Log.i(tag, msg) }
