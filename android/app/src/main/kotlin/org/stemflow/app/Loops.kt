@@ -24,6 +24,7 @@ object Loops {
     fun panel(c: Context): String {
         val d = CaptureService.deck
         if (d != 0L) return Native.deckPanel(d)
+        Models.current(c)?.let { Models.applyMono(c, it) } // the Mono row is the picked model's
         return Native.panelIdle(dir(c), Control.meter, Control.feel, Control.speed, Control.semis,
             Control.keepPitch, Control.click, Control.stemsOnLoop)
     }
@@ -81,7 +82,7 @@ object Loops {
                 CaptureService.recallWhenOn(created)
                 return null
             }
-            "rename", "delete" -> return Native.idleCommand(dir(c), line)
+            "rename", "delete", "mono_in", "mono_out" -> return Native.idleCommand(dir(c), line)
             else -> return if (CaptureService.running) "Looping isn't ready yet" else "Switch stemflow on first"
         }
         Control.saveBeats(c)

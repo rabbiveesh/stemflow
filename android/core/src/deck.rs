@@ -325,6 +325,8 @@ pub extern "system" fn Java_org_stemflow_app_Native_panelIdle<'l>(
         keep_pitch: keep_pitch != 0,
         click: click != 0,
         stems_only: stems_only != 0,
+        mono_in: crate::mono::input(),
+        mono_out: crate::mono::output(),
         loop_from: -1,
         loop_to: -1,
         ..Default::default()
@@ -333,8 +335,8 @@ pub extern "system" fn Java_org_stemflow_app_Native_panelIdle<'l>(
     jstr(&mut env, &p.json())
 }
 
-/// A panel line that needs no deck: renaming or deleting a saved loop. Null when
-/// done, else why not.
+/// A panel line that needs no deck: renaming or deleting a saved loop, mono input
+/// or output (for the model picked). Null when done, else why not.
 #[no_mangle]
 pub extern "system" fn Java_org_stemflow_app_Native_idleCommand<'l>(
     mut env: JNIEnv<'l>,
@@ -354,6 +356,14 @@ pub extern "system" fn Java_org_stemflow_app_Native_idleCommand<'l>(
         {
             Command::Rename { created, name } => bookmarks::rename(created, &name),
             Command::Delete(created) => bookmarks::remove(created),
+            Command::MonoIn(v) => {
+                crate::mono::set_input(v);
+                Ok(())
+            }
+            Command::MonoOut(v) => {
+                crate::mono::set_output(v);
+                Ok(())
+            }
             c => anyhow::bail!("`{c}` needs stemflow on"),
         }
     })();

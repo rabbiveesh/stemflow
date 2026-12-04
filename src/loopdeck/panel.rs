@@ -496,6 +496,16 @@ pub fn build(l: &State, meter: u32, feel: f32, marks: &[Bookmark]) -> Panel {
             tip: s("Hear the plain mix and save power; a loop is separated when you make it"),
         }],
     );
+    // For the model playing (each remembers its own): mono input can bring out
+    // panned bass; mono output cancels a hard-panned echo of what was removed.
+    row(
+        "mono",
+        false,
+        vec![
+            toggle("Mono input", l.mono_in, "mono_in"),
+            toggle("Mono output", l.mono_out, "mono_out"),
+        ],
+    );
     Panel { rows }
 }
 
@@ -738,6 +748,8 @@ mod tests {
                 semis: -2.0,
                 click: true,
                 stems_only: true,
+                mono_in: true,
+                mono_out: true,
                 status: s("The song starts there: the loop can't start any earlier"),
                 ..looping
             },

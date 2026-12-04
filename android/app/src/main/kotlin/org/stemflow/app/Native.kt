@@ -58,7 +58,8 @@ object Native {
     @JvmStatic external fun looperPlainNow(h: Long): Boolean
     @JvmStatic external fun looperNeedsStems(h: Long): Boolean
     @JvmStatic external fun engineReset(h: Long)
-    @JvmStatic external fun setMono(input: Boolean, output: Boolean)
+    /** Model `id` plays (or is picked): its mono input and output (src/mono.rs), or `input` and `output` the first time. */
+    @JvmStatic external fun monoSelect(dir: String, id: String, input: Boolean, output: Boolean)
     @JvmStatic external fun looperRefresh(h: Long): Boolean
     @JvmStatic external fun looperLay(h: Long, beats: DoubleArray, a: Int, b: Int, one: Int, meter: Int, bpm: Float, feel: Float)
     @JvmStatic fun looperIsPlaying(h: Long) = looperView(h, 1).let { it.isNotEmpty() && it[0] > 0f }
