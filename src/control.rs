@@ -106,11 +106,22 @@ impl Control {
     /// beat options (the click's too): set here, and the loop's bars follow.
     pub fn loop_command(&self, cmd: &str) -> anyhow::Result<()> {
         use crate::loopdeck::Command;
+        let c = cmd.parse::<Command>()?;
+        // mono in and out are the core's (crate::mono), deck or not
+        if let Command::MonoIn(v) | Command::MonoOut(v) = c {
+            if matches!(c, Command::MonoIn(_)) {
+                crate::mono::set_input(v);
+            } else {
+                crate::mono::set_output(v);
+            }
+            self.touch();
+            return Ok(());
+        }
         let d = self
             .deck
             .get()
             .ok_or_else(|| anyhow::anyhow!("no looping: no beat model"))?;
-        match cmd.parse::<Command>()? {
+        match c {
             Command::Meter(m) => self.set_beat_options(self.click(), m, self.feel()),
             Command::Feel(f) => self.set_beat_options(self.click(), self.meter(), f),
             _ => d.command(cmd, self.beat_settings())?,

@@ -52,6 +52,10 @@ pub enum Command {
     PlayPause,
     /// Play the plain mix while live; separate only what is looped.
     StemsOnly(bool),
+    /// Fold the separator's input to mono (`crate::mono`), for the model playing.
+    MonoIn(bool),
+    /// Fold what's played to mono (cancels a hard-panned echo), for the model playing.
+    MonoOut(bool),
 }
 
 /// What the panel's ◀ ▶ step by: a beat, a bar, or the loop's own length.
@@ -103,7 +107,8 @@ impl FromStr for Command {
     /// `edges <a> <b>`, `bar1 <beat>`, `click on|off`, `meter <beats per bar>`, `feel <x>`,
     /// `speed <x>`, `pitch <semitones>`, `keep_pitch on|off`, `repair`,
     /// `save <name>`, `recall <created>`, `rename <created> <name>`,
-    /// `delete <created>`, `playpause`, `stems_only on|off`.
+    /// `delete <created>`, `playpause`, `stems_only on|off`, `mono_in on|off`,
+    /// `mono_out on|off`.
     fn from_str(cmd: &str) -> Result<Command> {
         let cmd = cmd.trim();
         let mut w = cmd.split_whitespace();
@@ -180,6 +185,8 @@ impl FromStr for Command {
             "delete" => Command::Delete(int(num("bookmark")?)?),
             "playpause" => Command::PlayPause,
             "stems_only" => Command::StemsOnly(on(w.next())?),
+            "mono_in" => Command::MonoIn(on(w.next())?),
+            "mono_out" => Command::MonoOut(on(w.next())?),
             n => match n.parse::<usize>() {
                 Ok(bars) if (1..=64).contains(&bars) => Command::Bars(bars),
                 _ => bail!("unknown loop command `{n}`"),
@@ -202,7 +209,11 @@ impl fmt::Display for Command {
             Command::Move { start, end } => write!(f, "{w} {start} {end}"),
             Command::Edges { a, b } => write!(f, "{w} {a} {b}"),
             Command::Bar1(i) => write!(f, "{w} {i}"),
-            Command::Click(v) | Command::KeepPitch(v) | Command::StemsOnly(v) => {
+            Command::Click(v)
+            | Command::KeepPitch(v)
+            | Command::StemsOnly(v)
+            | Command::MonoIn(v)
+            | Command::MonoOut(v) => {
                 write!(f, "{w} {}", onoff(*v))
             }
             Command::Speed(x) | Command::Pitch(x) => write!(f, "{w} {x}"),
@@ -243,6 +254,8 @@ impl Command {
                 Verb::Delete => Command::Delete(1_700_000_000_000),
                 Verb::PlayPause => Command::PlayPause,
                 Verb::StemsOnly => Command::StemsOnly(true),
+                Verb::MonoIn => Command::MonoIn(true),
+                Verb::MonoOut => Command::MonoOut(false),
             })
             .collect()
     }

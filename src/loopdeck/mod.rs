@@ -165,6 +165,9 @@ pub struct State {
     /// A bookmark is on its way back.
     pub recalling: bool,
     pub stems_only: bool,
+    /// Mono input and output for the model playing (`crate::mono`).
+    pub mono_in: bool,
+    pub mono_out: bool,
 }
 
 impl Deck {
@@ -348,6 +351,7 @@ impl State {
             "title": self.title, "artist": self.artist, "song_ms": self.song_ms,
             "song_playing": self.song_playing, "loop_from": self.loop_from, "loop_to": self.loop_to,
             "recalling": self.recalling, "stems_only": self.stems_only,
+            "mono_in": self.mono_in, "mono_out": self.mono_out,
         })
         .to_string()
     }

@@ -1226,6 +1226,8 @@ impl Core {
                 self.io.stems_only.store(v, Ordering::Relaxed);
                 super::save_stems_only(v);
             }
+            Command::MonoIn(v) => crate::mono::set_input(v),
+            Command::MonoOut(v) => crate::mono::set_output(v),
         }
     }
 
@@ -1442,6 +1444,8 @@ impl Core {
             status: self.status.clone(),
             recalling: matches!(self.mode, Mode::Recalling { .. }),
             stems_only: self.io.stems_only.load(Ordering::Relaxed),
+            mono_in: crate::mono::input(),
+            mono_out: crate::mono::output(),
             loop_from: -1,
             loop_to: -1,
             ..Default::default()

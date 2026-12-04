@@ -663,6 +663,8 @@ impl Separator for Ensemble {
 /// jazz stereo (e.g. the Oscar Peterson Trio on Verve) the bass sits off to one side
 /// and htdemucs_ft returned silence for whole clips; folding to mono fixed it
 /// (Night Train: 30/30 silent seconds -> 0/30). Centre-panned material loses nothing.
+/// Live, mono input is a switch per model instead (src/mono.rs); android/bench uses this.
+#[allow(dead_code)]
 pub struct MonoFold<S>(pub S);
 
 impl<S: Separator> Separator for MonoFold<S> {

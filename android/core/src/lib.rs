@@ -23,6 +23,8 @@ mod loopdeck;
 mod looper;
 #[path = "../../../src/model.rs"]
 mod model;
+#[path = "../../../src/mono.rs"]
+mod mono;
 #[path = "../../../src/songmap.rs"]
 mod songmap;
 #[path = "../../../src/spec.rs"]
@@ -38,42 +40,10 @@ use jni::sys::{jfloat, jfloatArray, jint, jlong};
 use jni::JNIEnv;
 use litert::{Accel, LiteRtBeatNet, LiteRtDemucs, LiteRtRoformer};
 use model::{Separator, SAMPLE_RATE};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 use stream::Streamer;
 
 type Engine = Streamer<Box<dyn Separator>>;
-
-/// Fold the separator's input to mono, and the mix played to mono. Set per model by
-/// the app; both can change while running.
-static MONO_IN: AtomicBool = AtomicBool::new(false);
-static MONO_OUT: AtomicBool = AtomicBool::new(false);
-
-/// A separator whose input follows `MONO_IN`.
-struct Input(Box<dyn Separator>);
-
-impl Separator for Input {
-    fn window_len(&self) -> usize {
-        self.0.window_len()
-    }
-
-    fn stems(&self) -> usize {
-        self.0.stems()
-    }
-
-    fn valid_len(&self) -> usize {
-        self.0.valid_len()
-    }
-
-    fn separate(&mut self, mix: &[f32]) -> Result<Vec<f32>> {
-        if !MONO_IN.load(Ordering::Relaxed) {
-            return self.0.separate(mix);
-        }
-        let (l, r) = mix.split_at(mix.len() / 2);
-        let m: Vec<f32> = l.iter().zip(r).map(|(a, b)| 0.5 * (a + b)).collect();
-        self.0.separate(&[&m[..], &m[..]].concat())
-    }
-}
 
 /// Highest target level: 2.0 sounds twice as loud as the original (+10 dB).
 const MAX_BASS: f32 = 2.0;
@@ -156,13 +126,7 @@ impl Mixer {
                 out[k] = gb * bass[k] + gr * band[k] + gs * sec(k);
             }
         }
-        if MONO_OUT.load(Ordering::Relaxed) {
-            for i in (0..out.len()).step_by(2) {
-                let m = 0.5 * (out[i] + out[i + 1]);
-                out[i] = m;
-                out[i + 1] = m;
-            }
-        }
+        mono::fold_output(&mut out);
         let next_peak = (2 * block..bass.len()).fold(0f32, |m, k| {
             m.max((target.0 * bass[k] + target.1 * band[k] + target.2 * sec(k)).abs())
         });
@@ -206,7 +170,7 @@ pub extern "system" fn Java_org_stemflow_app_Native_engineNew<'l>(
         } else {
             Box::new(LiteRtDemucs::load(path, accel, 0)?)
         };
-        let sep: Box<dyn Separator> = Box::new(Input(sep));
+        let sep: Box<dyn Separator> = Box::new(mono::Input(sep));
         let secs = |s: f32| (s * SAMPLE_RATE as f32).round() as usize;
         let (hop, la, xf) = (secs(hop), secs(lookahead), secs(xfade));
         ensure!(
@@ -225,16 +189,23 @@ pub extern "system" fn Java_org_stemflow_app_Native_engineNew<'l>(
     })
 }
 
-/// Mono input to the separator, and mono output to the speaker.
+/// Model `id` is the one playing (or picked): its mono input and output, as last
+/// set in the panel, or `input` and `output` the first time (src/mono.rs).
 #[no_mangle]
-pub extern "system" fn Java_org_stemflow_app_Native_setMono(
-    _: JNIEnv,
-    _: JClass,
+pub extern "system" fn Java_org_stemflow_app_Native_monoSelect<'l>(
+    mut env: JNIEnv<'l>,
+    _: JClass<'l>,
+    dir: JString<'l>,
+    id: JString<'l>,
     input: jni::sys::jboolean,
     output: jni::sys::jboolean,
 ) {
-    MONO_IN.store(input != 0, Ordering::Relaxed);
-    MONO_OUT.store(output != 0, Ordering::Relaxed);
+    if let Ok(d) = env.get_string(&dir) {
+        bookmarks::set_state_dir(String::from(d).into());
+    }
+    if let Ok(id) = env.get_string(&id) {
+        mono::select(&String::from(id), (input != 0, output != 0));
+    }
 }
 
 /// Release an engine (model, GPU delegate and their ~1 GB). `h` is dead afterwards.

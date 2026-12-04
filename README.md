@@ -60,7 +60,7 @@ removes the sink, which puts Spotify back on your normal output.
 | `--bass P` / `--band P` | | set each level separately, in % of how loud it sounds (50 = half as loud) |
 | `--window S` | `3` | BS-RoFormer context; longer needs more GPU memory, not more latency |
 | `--output SINK` | default sink | where the bass plays |
-| `--stereo-in` | off | feed the model real stereo instead of a mono fold (see below) |
+| `--stereo-in` | off | `file`: feed the model real stereo instead of a mono fold; live: start new models on stereo input (see below) |
 | `--target STEM` | `bass` | the stem solo / full / remove act on: `vocals` (karaoke), `other`, `piano`, `guitar`, `drums` (`bsrofo` or `demucs`, and that stem's model file) |
 
 Latency is roughly lookahead + hop + 0.3 s of buffer, so about 2.8 s by default.
@@ -283,6 +283,11 @@ with a 1 s hop. Windows of 5 s and up run out of the 8 GB in fp32.
   bass in the centre, and they miss bass panned to one side. On wide 1960s stereo
   (the Oscar Peterson Trio's *Night Train*), htdemucs_ft returned silence for a whole
   30 s clip; with mono input it found the bass in every second.
+- **Mono input and Mono output** are two toggles in every app's panel (the Mac and
+  GNOME loop panel, the Android Stems tab), remembered for each model. Mono input
+  is the fold above; it's where bass models start, but it leaves a voice's wide
+  reverb in the band as an echo, so the rest start on stereo. Mono output folds
+  what's played to mono, which cancels a hard-panned echo of what was removed.
 - Bowed (arco) bass is mostly missed by both models; there's very little of it in
   their training data.
 - The model is swappable behind the `Separator` trait in `src/model.rs`.

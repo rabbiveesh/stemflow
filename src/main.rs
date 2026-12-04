@@ -8,6 +8,7 @@ mod loopdeck;
 mod looper;
 mod model;
 mod models;
+mod mono;
 mod socket;
 mod songmap;
 mod source;
@@ -17,7 +18,7 @@ mod stretch;
 
 use anyhow::{bail, Context, Result};
 use clap::{Args, Parser, Subcommand};
-use model::{BsRoformer, Device, Ensemble, HtDemucs, MonoFold, ScNet, Separator, SAMPLE_RATE};
+use model::{BsRoformer, Device, Ensemble, HtDemucs, ScNet, Separator, SAMPLE_RATE};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 use stream::Streamer;
@@ -169,8 +170,11 @@ struct Opts {
     /// Directory with the exported .onnx models.
     #[arg(long, default_value = "models")]
     models: PathBuf,
-    /// Feed the model the original stereo instead of a mono fold. Mono is the default
-    /// because the models miss bass that's panned off-centre (wide 50s-60s stereo).
+    /// Feed the model the original stereo instead of a mono fold. Live, this is only
+    /// where a model starts the first time: the panel's Mono input and output are
+    /// remembered for each model (src/mono.rs). Bass models start on mono input
+    /// (the models miss bass that's panned off-centre, in wide 50s-60s stereo), the
+    /// rest on stereo. `stemflow file` folds to mono unless this is given.
     #[arg(long)]
     stereo_in: bool,
     /// BS-RoFormer context window, seconds (trained at 13.35). 3 keeps up live on an
@@ -294,15 +298,17 @@ fn separator(o: &Opts) -> Result<Box<dyn Separator + Send>> {
             secs(o.window),
         )?),
     };
-    Ok(fold(o, sep))
+    Ok(fold(sep))
 }
 
-fn fold(o: &Opts, sep: Box<dyn Separator + Send>) -> Box<dyn Separator + Send> {
-    if o.stereo_in {
-        sep
-    } else {
-        Box::new(MonoFold(sep))
-    }
+/// The separator's input follows mono input (src/mono.rs), which can change live.
+fn fold(sep: Box<dyn Separator + Send>) -> Box<dyn Separator + Send> {
+    Box::new(mono::Input(sep))
+}
+
+/// A live model's mono input and output, as last set for it, or where it starts.
+fn select_mono(o: &Opts, id: &str, target: &str) {
+    mono::select(id, (target == "bass" && !o.stereo_in, false));
 }
 
 /// Load one model file (from the models folder scan).
@@ -317,7 +323,7 @@ fn load_model(o: &Opts, m: &models::Model) -> Result<Box<dyn Separator + Send>> 
             secs(o.window),
         )?),
     };
-    Ok(fold(o, sep))
+    Ok(fold(sep))
 }
 
 fn streamer(o: &Opts) -> Result<Streamer<Box<dyn Separator + Send>>> {
@@ -387,7 +393,9 @@ fn main() -> Result<()> {
                 opts.device
             );
             let ctl = levels(&opts, target, second, true);
-            ctl.set_model(m.as_ref().map_or("ensemble", |m| &m.id));
+            let id = m.as_ref().map_or("ensemble", |m| &m.id);
+            ctl.set_model(id);
+            select_mono(&opts, id, target);
             control::load_beat_options(&ctl);
             // The separator's runtime is loaded by now; the tracker shares it.
             let bpath = opts.models.join(&opts.beats);
@@ -479,7 +487,9 @@ fn main() -> Result<()> {
                 move |id: &str| -> Result<(audio::Live, &'static str, Option<&'static str>)> {
                     let m = models::find(&opts.models, id)
                         .with_context(|| format!("no model `{id}`"))?;
-                    Ok((wrap(&opts, load_model(&opts, &m)?)?, m.target, m.second))
+                    let st = wrap(&opts, load_model(&opts, &m)?)?;
+                    select_mono(&opts, id, m.target);
+                    Ok((st, m.target, m.second))
                 };
             audio::live(st, ctl, tracker, deck, &grab, output, slack, load)
         }
@@ -604,6 +614,7 @@ fn loop_test(
     speed: f32,
     semis: f32,
 ) -> Result<()> {
+    mono::force(!o.stereo_in, false);
     let r = hound::WavReader::open(input)?;
     let spec = r.spec();
     anyhow::ensure!(
@@ -803,6 +814,7 @@ fn loop_test(
 }
 
 fn file(o: &Opts, input: &Path, output: &Path, click: bool) -> Result<()> {
+    mono::force(!o.stereo_in, false);
     let mut r =
         hound::WavReader::open(input).with_context(|| format!("opening {}", input.display()))?;
     let spec = r.spec();

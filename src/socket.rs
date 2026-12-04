@@ -17,7 +17,8 @@
 //! loop panel                 -> the loop panel to show (src/loopdeck/panel.rs)
 //! loop bookmarks             -> the saved loops, not the state (also loop save <name>,
 //!                            recall|delete <created>, rename <created> <name>, repair,
-//!                            playpause, stems_only on|off)
+//!                            playpause, stems_only on|off, mono_in on|off,
+//!                            mono_out on|off)
 //! quit                       stop stemflow (as Ctrl-C would), after replying
 //! ```
 //!
