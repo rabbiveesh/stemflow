@@ -19,7 +19,7 @@ use std::sync::Arc;
 /// The deck says what it does on stderr (`eprintln!`, one line per event), which an
 /// app sends nowhere: send it to logcat, under the app's tag.
 #[cfg(target_os = "android")]
-fn stderr_to_logcat() {
+pub fn stderr_to_logcat() {
     use std::io::BufRead;
     use std::os::fd::FromRawFd;
     #[link(name = "log")]
@@ -51,7 +51,7 @@ fn stderr_to_logcat() {
 }
 
 #[cfg(not(target_os = "android"))]
-fn stderr_to_logcat() {}
+pub fn stderr_to_logcat() {}
 
 /// The player, as the app's `DeckSource` reaches it (its media session).
 struct JavaSource {
@@ -188,6 +188,7 @@ pub extern "system" fn Java_org_stemflow_app_Native_deckNew<'l>(
     _: JClass<'l>,
     looper: jlong,
     source: JObject<'l>,
+    connect: jlong,
     dir: JString<'l>,
     meter: jint,
     feel: jfloat,
@@ -201,8 +202,17 @@ pub extern "system" fn Java_org_stemflow_app_Native_deckNew<'l>(
             vm: env.get_java_vm()?,
             obj: env.new_global_ref(source)?,
         };
+        // While Spotify plays on our Connect speaker, the deck controls it there.
+        let src: Box<dyn Source> = if connect != 0 {
+            Box::new(crate::connect::Either {
+                app: Box::new(src),
+                connect: unsafe { &*(connect as *const crate::connect::Connect) }.clone(),
+            })
+        } else {
+            Box::new(src)
+        };
         let l = *unsafe { Box::from_raw(looper as *mut Looper) };
-        let deck = Deck::new(l, Box::new(src), Box::new(|| {}));
+        let deck = Deck::new(l, src, Box::new(|| {}));
         // the player's song position, for the song map
         deck.watch(std::time::Duration::from_millis(500));
         let h = Handle {

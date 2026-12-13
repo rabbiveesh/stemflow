@@ -450,6 +450,7 @@ fn main() -> Result<()> {
                 match connect::start(connect::Opts {
                     name: name.clone(),
                     login: spotify_login,
+                    dir: None,
                 }) {
                     Ok(c) => Some((c, name)),
                     Err(e) => {

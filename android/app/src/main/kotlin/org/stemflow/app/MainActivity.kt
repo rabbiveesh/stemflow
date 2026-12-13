@@ -380,10 +380,14 @@ class MainActivity : Activity() {
             { Models.choices(this).indexOfFirst { it.id == Models.current(this)?.id } }, plain = true) { pos ->
             Models.choices(this).getOrNull(pos)?.let { if (it.id != Models.current(this)?.id) Models.select(this, it) }
         }
-        sourcePicker = Picker("Isolate from", { listOf("Whatever is playing") + sourceLabels },
-            { sourcePkgs.indexOf(Sources.current(this)?.pkg).coerceAtLeast(0) }, plain = true) { pos ->
-            val pkg = sourcePkgs.getOrNull(pos)
-            if (pkg != Sources.current(this)?.pkg) Sources.select(this, Sources.apps(this).firstOrNull { it.pkg == pkg })
+        sourcePicker = Picker("Isolate from", { listOf("Whatever is playing", "Spotify Connect only (no Shizuku)") + sourceLabels },
+            { if (Sources.connectOnly(this)) 1 else sourcePkgs.indexOf(Sources.current(this)?.pkg).coerceAtLeast(0) }, plain = true) { pos ->
+            if (pos == 1) {
+                if (!Sources.connectOnly(this)) Sources.selectConnect(this)
+            } else {
+                val pkg = sourcePkgs.getOrNull(pos)
+                if (pkg != Sources.current(this)?.pkg || Sources.connectOnly(this)) Sources.select(this, Sources.apps(this).firstOrNull { it.pkg == pkg })
+            }
         }
         fun divider() = View(this).apply { setBackgroundColor(raised); layoutParams = lp(LayoutParams.MATCH_PARENT, dp(1)) }
         val pickers = column(
@@ -490,7 +494,8 @@ class MainActivity : Activity() {
 
     private fun loadSources() {
         val apps = Sources.apps(this)
-        sourcePkgs = listOf<String?>(null) + apps.map { it.pkg }
+        // (index 1 is Spotify Connect only)
+        sourcePkgs = listOf<String?>(null, Sources.CONNECT) + apps.map { it.pkg }
         sourceLabels = apps.map { it.label }
         sourcePicker.update()
     }
@@ -515,6 +520,7 @@ class MainActivity : Activity() {
         onLine.text = when {
             running -> "On · " + lines.first()
             s != "Off" -> s // an error stays on screen
+            Sources.connectOnly(this) -> "Off · Spotify Connect: switch on, then pick “${Sources.speakerName(this)}” in Spotify"
             else -> "Off · ${Shizu.state()}"
         }
         health.text = if (running) lines.drop(1).joinToString(" · ") else ""
@@ -603,7 +609,7 @@ class MainActivity : Activity() {
             CaptureService.status = "Starting…"
             startForegroundService(Intent(this, CaptureService::class.java)); Unit
         }
-        if (Shizu.available() && !Shizu.granted()) Shizu.request { go() } else go()
+        if (!Sources.connectOnly(this) && Shizu.available() && !Shizu.granted()) Shizu.request { go() } else go()
     }
 
     private fun stop() = stopService(Intent(this, CaptureService::class.java))

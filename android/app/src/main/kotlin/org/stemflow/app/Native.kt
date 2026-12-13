@@ -66,7 +66,8 @@ object Native {
 
     // The loop deck (src/loopdeck), shared with the desktop: what a loop does, and the
     // panel the Loops screen draws. It takes over a looper from looperNew.
-    @JvmStatic external fun deckNew(looper: Long, source: DeckSource, dir: String, meter: Int, feel: Float): Long
+    /** `connect`: the Spotify Connect speaker's handle (0 for none): while Spotify plays there, the deck controls it there. */
+    @JvmStatic external fun deckNew(looper: Long, source: DeckSource, connect: Long, dir: String, meter: Int, feel: Float): Long
     @JvmStatic external fun deckFree(h: Long)
     /** The looper's handle, for the looper* calls (valid until deckFree). */
     @JvmStatic external fun deckLooper(h: Long): Long
@@ -88,4 +89,15 @@ object Native {
     @JvmStatic external fun deckHeard(h: Long, frame: Long, lag: Long)
     /** The buffer broke here (skipped input, a model switch, capture silenced). */
     @JvmStatic external fun deckCut(h: Long, why: String)
+
+    // Spotify Connect (src/connect.rs): the phone is a speaker in Spotify's device list.
+    /** Start the speaker as `name`, its login kept in `dir`; the handle stays valid after connectStop. */
+    @JvmStatic external fun connectStart(name: String, dir: String): Long
+    @JvmStatic external fun connectStop(h: Long)
+    /** The speaker as the only input: fills `x` (stereo) at the real rate, blocking until it's due. */
+    @JvmStatic external fun connectRead(h: Long, x: FloatArray)
+    /** Add what Spotify sent the speaker into the first `len` samples of captured `x`. */
+    @JvmStatic external fun connectMix(h: Long, x: FloatArray, len: Int)
+    /** Spotify plays (or is paused) on the speaker. */
+    @JvmStatic external fun connectActive(h: Long): Boolean
 }

@@ -92,6 +92,9 @@ grabbed app plays and whatever Spotify sends to the speaker are both separated.
   (librespot-org/librespot#1649). If tracks get skipped with that error, grabbing
   the Spotify app still works.
 - `cargo build --no-default-features` leaves it out.
+- On Android the phone is a speaker too ("stemflow (phone name)") while stemflow is
+  on. Under From, "Spotify Connect only (no Shizuku)" makes it the only input: no
+  capture helper and no screen capture permission.
 
 ### Karaoke and other stems
 

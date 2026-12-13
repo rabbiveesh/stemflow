@@ -207,6 +207,10 @@ class CaptureService : Service() {
     private var record: AudioRecord? = null
     @Volatile private var serverSocket: ServerSocket? = null
     @Volatile private var source = ""
+    /** The Spotify Connect speaker (Native.connect*), 0 if it didn't start. */
+    @Volatile private var speaker = 0L
+    /** Zeroconf: Spotify apps find the speaker by multicast, which Wi-Fi drops without this. */
+    private var multicast: android.net.wifi.WifiManager.MulticastLock? = null
     @Volatile private var levelDb = -120.0
     @Volatile private var computeS = 0f
     @Volatile private var late = 0
@@ -294,7 +298,11 @@ class CaptureService : Service() {
         val code = intent?.getIntExtra("code", 0) ?: 0
         @Suppress("DEPRECATION")
         val data = intent?.getParcelableExtra<Intent>("data")
-        source = if (data != null) "projection" else "helper"
+        source = when {
+            data != null -> "projection"
+            Sources.connectOnly(this) -> "connect"
+            else -> "helper"
+        }
 
         Log.init(this)
         Log.i(TAG, "--- switching on ---")
@@ -324,10 +332,36 @@ class CaptureService : Service() {
             projection = mp
         }
         registerReceiver(commands, IntentFilter(CMD), Context.RECEIVER_EXPORTED)
+        startSpeaker()
+        if (source == "connect" && speaker == 0L) {
+            fail("Spotify Connect failed to start")
+            return START_NOT_STICKY
+        }
         running = true
         tileChanged()
         thread(name = "stemflow-worker") { work() }
         return START_NOT_STICKY
+    }
+
+    /** The phone as a Spotify Connect speaker while stemflow is on, with every source. */
+    private fun startSpeaker() {
+        multicast = (applicationContext.getSystemService(Context.WIFI_SERVICE) as android.net.wifi.WifiManager)
+            .createMulticastLock("stemflow-connect").apply { setReferenceCounted(false); acquire() }
+        val name = Sources.speakerName(this)
+        speaker = try {
+            Native.connectStart(name, java.io.File(filesDir, "spotify").path)
+        } catch (e: Throwable) {
+            Log.e(TAG, "Spotify Connect: ${e.message}")
+            0L
+        }
+        if (speaker != 0L) Log.i(TAG, "Spotify Connect speaker \"$name\"")
+    }
+
+    private fun stopSpeaker() {
+        if (speaker != 0L) Native.connectStop(speaker)
+        speaker = 0L
+        multicast?.let { try { it.release() } catch (_: Exception) {} }
+        multicast = null
     }
 
     private fun tileChanged() =
@@ -508,7 +542,13 @@ class CaptureService : Service() {
         if (!running) return
         startLooper()
         playerThread = thread(name = "stemflow-player") { play() }
-        thread(name = "stemflow-reader") { if (source == "helper") readHelper() else readProjection() }
+        thread(name = "stemflow-reader") {
+            when (source) {
+                "helper" -> readHelper()
+                "connect" -> readConnect()
+                else -> readProjection()
+            }
+        }
 
         var hop = Native.engineHop(engine)
         var buf = FloatArray(2 * hop)
@@ -631,7 +671,7 @@ class CaptureService : Service() {
                 stems.put(Stems(bass, band, second))
                 val latency = hopS + model.lookahead + computeS + chunks.size * 0.1f
                 status = "%s · %s\n%.2f s per %.1f s hop · ~%.1f s behind%s\ninput %.0f dBFS".format(
-                    model.label, if (source == "helper") "helper" else "screen capture",
+                    model.label, when (source) { "helper" -> "helper"; "connect" -> "Spotify Connect"; else -> "screen capture" },
                     computeS, hopS, latency, if (skipped > 0) " · skipped $skipped" else "", levelDb,
                 )
                 if (debuggable) Log.i(TAG, "run %.3fs late=%d skipped=%d in=%.1fdBFS unheard=%d ms %s".format(computeS, late, skipped, levelDb, unheardFrames() * 1000 / RATE, Control.describe()))
@@ -652,7 +692,7 @@ class CaptureService : Service() {
                 val t = System.nanoTime()
                 val l = Native.looperNew(f.path, 2)
                 // the deck takes the looper over, and reaches the player through its session
-                val d = Native.deckNew(l, DeckSource(this), filesDir.path, Control.meter, Control.feel)
+                val d = Native.deckNew(l, DeckSource(this), speaker, filesDir.path, Control.meter, Control.feel)
                 Loops.restore(d)
                 looper = Native.deckLooper(d)
                 deck = d
@@ -670,6 +710,9 @@ class CaptureService : Service() {
         private var n = 0
 
         fun push(x: FloatArray, len: Int) {
+            // what Spotify plays on our speaker, on top of what's captured
+            val s = speaker
+            if (s != 0L && source != "connect") Native.connectMix(s, x, len)
             chunks.put(x.copyOf(len))
             for (k in 0 until len) sumSq += x[k] * x[k]
             n += len
@@ -732,6 +775,18 @@ class CaptureService : Service() {
             Log.i(TAG, "helper stream ended: $e")
         }
         if (running) fail("Capture helper disconnected")
+    }
+
+    /** Spotify Connect only: the speaker keeps time, 100 ms at a time. */
+    private fun readConnect() {
+        val s = speaker
+        status = "Pick “${Sources.speakerName(this)}” under Devices in Spotify"
+        val hopper = Feeder()
+        val x = FloatArray(RATE / 10 * 2)
+        while (running) {
+            Native.connectRead(s, x)
+            hopper.push(x, x.size)
+        }
     }
 
     private fun readProjection() {
@@ -908,6 +963,7 @@ class CaptureService : Service() {
         record?.let { try { it.stop() } catch (_: Exception) {}; it.release() }
         projection?.stop()
         Shizu.stop()
+        stopSpeaker()
         chunks.clear()
         stems.clear()
         val app = applicationContext

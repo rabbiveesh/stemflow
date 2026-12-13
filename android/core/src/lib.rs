@@ -14,6 +14,8 @@
 mod beats;
 #[path = "../../../src/bookmarks.rs"]
 mod bookmarks;
+#[path = "../../../src/connect.rs"]
+mod connect;
 mod deck;
 #[path = "../../bench/src/litert.rs"]
 mod litert;
@@ -27,6 +29,7 @@ mod model;
 mod mono;
 #[path = "../../../src/songmap.rs"]
 mod songmap;
+mod speaker;
 #[path = "../../../src/spec.rs"]
 mod spec;
 #[path = "../../../src/stream.rs"]

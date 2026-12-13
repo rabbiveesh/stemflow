@@ -56,6 +56,9 @@ pub struct Opts {
     pub name: String,
     /// Log in through the browser now instead of waiting for a pairing.
     pub login: bool,
+    /// Where the login and device id are kept (default `~/.cache/stemflow/spotify`;
+    /// the app's files directory on Android).
+    pub dir: Option<PathBuf>,
 }
 
 /// Stereo interleaved samples between the player and the capture.
@@ -131,6 +134,21 @@ struct Shared {
     feed: Feed,
     track: Mutex<Track>,
     spirc: Mutex<Option<Spirc>>,
+    stop: tokio::sync::Notify,
+    /// When `read`'s next block is due.
+    next: Mutex<Option<Instant>>,
+}
+
+impl Shared {
+    fn new() -> Self {
+        Shared {
+            feed: Feed::default(),
+            track: Mutex::new(Track::default()),
+            spirc: Mutex::new(None),
+            stop: tokio::sync::Notify::new(),
+            next: Mutex::new(None),
+        }
+    }
 }
 
 /// The running speaker: its audio for the capture, and its remote control.
@@ -141,6 +159,36 @@ impl Connect {
     /// Add what Spotify sent to the speaker into a block of captured audio.
     pub fn mix_into(&self, x: &mut [f32]) {
         self.0.feed.mix_into(x);
+    }
+
+    /// The speaker as the only input (no capture to keep time, as on Android
+    /// without a capture route): fill `x` at the real rate, blocking until the
+    /// time of its last frame comes, with silence where the player has none.
+    #[allow(dead_code)]
+    pub fn read(&self, x: &mut [f32]) {
+        let period = Duration::from_secs_f64((x.len() / 2) as f64 / RATE as f64);
+        let due = {
+            let mut next = self.0.next.lock().unwrap();
+            let now = Instant::now();
+            let due = match *next {
+                // fell behind (suspend, a stall): don't burst to catch up
+                Some(t) if now.saturating_duration_since(t) < Duration::from_millis(200) => t,
+                _ => now,
+            };
+            *next = Some(due + period);
+            due + period
+        };
+        if let Some(d) = due.checked_duration_since(Instant::now()) {
+            std::thread::sleep(d);
+        }
+        x.fill(0.0);
+        self.0.feed.mix_into(x);
+    }
+
+    /// Stop the speaker: it leaves Spotify's device list.
+    #[allow(dead_code)]
+    pub fn stop(&self) {
+        self.0.stop.notify_one();
     }
 
     /// Spotify plays on this speaker (or is paused on it).
@@ -357,11 +405,7 @@ fn device_id(dir: &std::path::Path) -> String {
 /// Start the speaker. Its audio is mixed into the capture with
 /// [`Connect::mix_into`]; it keeps (re)connecting in the background.
 pub fn start(opts: Opts) -> Result<Connect> {
-    let c = Connect(Arc::new(Shared {
-        feed: Feed::default(),
-        track: Mutex::new(Track::default()),
-        spirc: Mutex::new(None),
-    }));
+    let c = Connect(Arc::new(Shared::new()));
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
@@ -377,7 +421,7 @@ pub fn start(opts: Opts) -> Result<Connect> {
 }
 
 async fn run(opts: Opts, c: Connect) -> Result<()> {
-    let dir = cache_dir();
+    let dir = opts.dir.clone().unwrap_or_else(cache_dir);
     // Credentials and volume only: no audio cache.
     let cache = Cache::new(Some(&dir), Some(&dir), None, None)
         .with_context(|| format!("opening {}", dir.display()))?;
@@ -444,6 +488,7 @@ async fn run(opts: Opts, c: Connect) -> Result<()> {
     let mut restarts: Vec<Instant> = Vec::new();
     loop {
         tokio::select! {
+            _ = c.0.stop.notified() => break,
             paired = async { futures_next(discovery.as_mut()).await }, if discovery.is_some() => {
                 match paired {
                     Some(p) => {
@@ -498,6 +543,20 @@ async fn run(opts: Opts, c: Connect) -> Result<()> {
             },
         }
     }
+    // Leave the device list: Spotify moves playback off a speaker that says goodbye.
+    if let Some(s) = c.0.spirc.lock().unwrap().take() {
+        let _ = s.shutdown();
+    }
+    if let Some(t) = task {
+        let _ = tokio::time::timeout(Duration::from_secs(2), t).await;
+    }
+    player.stop();
+    if !session.is_invalid() {
+        session.shutdown();
+    }
+    c.0.feed.clear();
+    eprintln!("stemflow: Spotify Connect speaker stopped");
+    Ok(())
 }
 
 async fn futures_next(d: Option<&mut Discovery>) -> Option<Credentials> {
@@ -538,11 +597,30 @@ mod tests {
     }
 
     fn connect() -> Connect {
-        Connect(Arc::new(Shared {
-            feed: Feed::default(),
-            track: Mutex::new(Track::default()),
-            spirc: Mutex::new(None),
-        }))
+        Connect(Arc::new(Shared::new()))
+    }
+
+    #[test]
+    fn read_keeps_real_time_and_fills_silence() {
+        let c = connect();
+        c.0.feed
+            .q
+            .lock()
+            .unwrap()
+            .extend(std::iter::repeat_n(0.5f32, 2 * 882 + 10));
+        let mut x = vec![1f32; 2 * 882]; // 20 ms
+        let t0 = Instant::now();
+        c.read(&mut x);
+        assert!(x.iter().all(|&v| v == 0.5));
+        c.read(&mut x);
+        assert_eq!((x[9], x[10]), (0.5, 0.0));
+        for _ in 0..8 {
+            c.read(&mut x);
+        }
+        assert!(x.iter().all(|&v| v == 0.0));
+        // ten 20 ms blocks, each returned when its last frame is due
+        let dt = t0.elapsed();
+        assert!(dt >= Duration::from_millis(195), "{dt:?}");
     }
 
     #[test]
