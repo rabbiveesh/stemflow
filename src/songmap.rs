@@ -27,11 +27,29 @@ pub struct Song {
     pub app: String,
 }
 
+/// A Spotify id as a `spotify:track:…` URI, from the URI itself or an
+/// open.spotify.com URL; None if it isn't Spotify's.
+pub fn spotify_uri(id: &str) -> Option<String> {
+    if id.starts_with("spotify:") {
+        return Some(id.to_string());
+    }
+    let rest = id
+        .strip_prefix("https://open.spotify.com/")
+        .or_else(|| id.strip_prefix("http://open.spotify.com/"))?;
+    let rest = rest.split('?').next().unwrap_or(rest);
+    let (kind, t) = rest.split_once('/')?;
+    (!t.is_empty()).then(|| format!("spotify:{kind}:{t}"))
+}
+
 impl Song {
     /// Same recording: the id when both have one, else the names.
     pub fn same(&self, o: &Song) -> bool {
         if !self.id.is_empty() && !o.id.is_empty() {
-            self.id == o.id
+            // Spotify's ids come as URIs (Connect, macOS) or URLs (MPRIS)
+            match (spotify_uri(&self.id), spotify_uri(&o.id)) {
+                (Some(a), Some(b)) => a == b,
+                _ => self.id == o.id,
+            }
         } else {
             self.title == o.title && self.artist == o.artist && self.album == o.album
         }
@@ -306,6 +324,17 @@ pub fn time(ms: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn spotify_ids_match_as_uri_or_url() {
+        let s = |id: &str| Song {
+            id: id.into(),
+            ..Default::default()
+        };
+        assert!(s("spotify:track:abc").same(&s("https://open.spotify.com/track/abc?si=1")));
+        assert!(!s("spotify:track:abc").same(&s("https://open.spotify.com/track/abd")));
+        assert_eq!(spotify_uri("/com/spotify/track/abc"), None);
+    }
 
     fn song(t: &str) -> Song {
         Song {

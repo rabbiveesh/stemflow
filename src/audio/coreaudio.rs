@@ -331,6 +331,14 @@ unsafe extern "C-unwind" fn io_proc(
             rt.stats.dropped.fetch_add(n as u64, Ordering::Relaxed);
         }
         rt.stats.peak.fetch_max(peak.to_bits(), Ordering::Relaxed);
+    } else if let Some((_, _, n)) = pick(buffers(output), true) {
+        // No tap input (a tap on no process yet): silence on the output's clock, so
+        // the capture keeps time for the audio mixed into it (Spotify Connect).
+        if rt.cap.slots() >= 2 * n {
+            if let Ok(chunk) = rt.cap.write_chunk_uninit(2 * n) {
+                chunk.fill_from_iter(std::iter::repeat_n(0f32, 2 * n));
+            }
+        }
     }
     let outs = buffers(output);
     for b in outs {
@@ -570,10 +578,18 @@ fn describe(procs: &[Process]) -> String {
     names.join(", ")
 }
 
-pub fn open(grab: &str, output: Option<String>, _name: &str, play_frames: usize) -> Result<Io> {
+/// Without `wait`, a missing app is tapped once it opens audio (`regrab`); until
+/// then the tap is on no process, and the device still runs for the other input.
+pub fn open(
+    grab: &str,
+    output: Option<String>,
+    _name: &str,
+    play_frames: usize,
+    wait: bool,
+) -> Result<Io> {
     let out = output_device(output.as_deref())?;
     let mut procs = find_processes(grab)?;
-    if procs.is_empty() {
+    if procs.is_empty() && wait {
         eprintln!("stemflow: waiting for `{grab}` to open audio (start it, or press play)");
         while procs.is_empty() {
             std::thread::sleep(Duration::from_secs(1));
@@ -585,7 +601,11 @@ pub fn open(grab: &str, output: Option<String>, _name: &str, play_frames: usize)
     // it waits for the answer (on a headless Mac, for a long time).
     eprintln!(
         "stemflow: tapping {} (macOS may ask to allow audio recording)",
-        describe(&procs)
+        if procs.is_empty() {
+            format!("`{grab}` once it plays")
+        } else {
+            describe(&procs)
+        }
     );
     let desc = tap_description(&procs);
     let tap_uuid = unsafe { desc.UUID() }.UUIDString().to_string();
@@ -750,7 +770,11 @@ pub fn open(grab: &str, output: Option<String>, _name: &str, play_frames: usize)
         regrab: Box::new(regrab),
         // The tap and the device are private to this process and go with it.
         cleanup: Box::new(|| {}),
-        route: format!("tap on {shown}"),
+        route: if shown.is_empty() {
+            format!("tap on `{grab}` (once it plays)")
+        } else {
+            format!("tap on {shown}")
+        },
         output: format!("{} ({rate} Hz)", out.name),
         hint: None,
     })

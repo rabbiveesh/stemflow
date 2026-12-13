@@ -183,12 +183,8 @@ impl Source for Player {
         self.set_position(&trackid, ms)
     }
     fn open(&self, song: &Song) -> bool {
-        let id = song.id.as_str();
         // Spotify gives its tracks as https://open.spotify.com/track/<id>
-        let uri = match id.strip_prefix("https://open.spotify.com/track/") {
-            Some(t) => format!("spotify:track:{}", t.split('?').next().unwrap_or(t)),
-            None => id.to_string(),
-        };
+        let uri = crate::songmap::spotify_uri(&song.id).unwrap_or_else(|| song.id.clone());
         !uri.is_empty() && self.call("OpenUri", &(uri,))
     }
 }
@@ -292,10 +288,11 @@ impl Source for Player {
         .is_some()
     }
     fn open(&self, song: &Song) -> bool {
-        let id = song.id.as_str();
         // Spotify plays its track URIs; Music has no such thing to script
+        let Some(id) = crate::songmap::spotify_uri(&song.id) else {
+            return false;
+        };
         self.app() == Some("Spotify")
-            && id.starts_with("spotify:")
             && self
                 .tell(&format!("play track \"{}\"", id.replace('"', "")))
                 .is_some()

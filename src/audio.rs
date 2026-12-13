@@ -49,10 +49,23 @@ pub struct Io {
 }
 
 /// Open the platform route for `grab` (an app name, case-insensitive substring).
-pub fn open(grab: &str, output: Option<String>, name: &str) -> Result<Io> {
+/// `wait`: don't start until the app is there to capture (macOS), which there's no
+/// point in when other audio (Spotify Connect) is mixed in.
+pub fn open(grab: &str, output: Option<String>, name: &str, wait: bool) -> Result<Io> {
     // Keep the device buffer small and the jitter buffer in the player instead, so
     // the mix levels (applied as samples leave for the device) change within ~0.1 s.
-    backend::open(grab, output, name, 5 * BLOCK)
+    backend::open(grab, output, name, 5 * BLOCK, wait)
+}
+
+/// Adds audio into a block of interleaved stereo.
+pub type Mix = Box<dyn Fn(&mut [f32]) + Send>;
+
+/// More input for live mode, added to what's captured from the app (Spotify
+/// Connect): `mix` adds its audio into each captured block.
+pub struct Extra {
+    pub mix: Mix,
+    /// For the start-up line.
+    pub route: String,
 }
 
 /// The player's block: 20 ms.
@@ -80,7 +93,7 @@ pub fn passthrough(grab: &str, output: Option<String>, seconds: Option<f32>) -> 
         route,
         output,
         hint,
-    } = open(grab, output, "passthrough")?;
+    } = open(grab, output, "passthrough", true)?;
     on_ctrlc(Arc::new(AtomicBool::new(true)), cleanup)?;
     eprintln!("stemflow: {route} -> passthrough -> {output} (Ctrl-C to stop)");
     if let Some(h) = hint {
@@ -123,6 +136,7 @@ pub fn live(
     beats: Option<Arc<crate::beats::Tracker>>,
     deck: Option<Arc<crate::loopdeck::Deck>>,
     grab: &str,
+    extra: Option<Extra>,
     output: Option<String>,
     slack: f32,
     load: impl Fn(&str) -> Result<(Live, &'static str, Option<&'static str>)>,
@@ -136,7 +150,11 @@ pub fn live(
         route,
         output,
         hint,
-    } = open(grab, output, ctl.target())?;
+    } = open(grab, output, ctl.target(), extra.is_none())?;
+    let route = match &extra {
+        Some(x) => format!("{route} + {}", x.route),
+        None => route,
+    };
     let running = Arc::new(AtomicBool::new(true));
     on_ctrlc(running.clone(), cleanup)?;
     let hop = st.as_ref().unwrap().hop;
@@ -157,7 +175,10 @@ pub fn live(
     let r = running.clone();
     std::thread::spawn(move || {
         while r.load(Ordering::Relaxed) {
-            let Ok(v) = capture.read() else { break };
+            let Ok(mut v) = capture.read() else { break };
+            if let Some(x) = &extra {
+                (x.mix)(&mut v);
+            }
             if tx_in.send(v).is_err() {
                 break;
             }

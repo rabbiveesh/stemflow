@@ -67,6 +67,32 @@ Latency is roughly lookahead + hop + 0.3 s of buffer, so about 2.8 s by default.
 Level changes are applied as audio leaves for the speakers, so they're heard within
 about 0.1 s. The last levels are remembered in `~/.local/state/stemflow/levels`.
 
+### Spotify Connect
+
+stemflow is also a Spotify Connect speaker, called "stemflow (your hostname)" in
+Spotify's device list (the speaker icon in any Spotify app: your phone, the desktop
+app, the web player). Pick it and the music plays through stemflow, decoded by
+[librespot](https://github.com/librespot-org/librespot) inside stemflow, with no app
+to grab. This runs next to grabbing, so there's nothing to switch: whatever the
+grabbed app plays and whatever Spotify sends to the speaker are both separated.
+
+- The first pick pairs your account and stemflow remembers it
+  (`~/.cache/stemflow/spotify`, credentials and volume only, no audio). After that
+  it logs in by itself and is listed on every device on the account, on any network.
+- While Spotify plays on the speaker, looping pauses, seeks and reads the song
+  through Spotify Connect itself, and a bookmark plays its song there (or starts it
+  on the speaker when nothing is playing).
+- Not on the same network as a Spotify app (zeroconf blocked, a VPN)? `--spotify-login`
+  logs in once through the browser instead.
+- Each machine running stemflow is its own speaker, named after its hostname and
+  kept under the same id across restarts. `--connect-name NAME` renames it, and
+  `--no-connect` turns it off.
+- Needs Spotify Premium. librespot is unofficial: Spotify can break it, and some
+  accounts (often newer ones) currently fail with "audio key error"
+  (librespot-org/librespot#1649). If tracks get skipped with that error, grabbing
+  the Spotify app still works.
+- `cargo build --no-default-features` leaves it out.
+
 ### Karaoke and other stems
 
 `--target vocals` swaps BS-RoFormer SW's bass head for its vocals head. Everything
@@ -178,6 +204,8 @@ cargo build --release
   Screen & System Audio Recording.
 - `--grab` matches the bundle id or executable name (`spotify` catches Spotify's
   audio helper). `--output` takes a device name or UID.
+- The Spotify Connect speaker works here too, and stemflow no longer waits for the
+  grabbed app to open audio before starting: the tap picks the app up once it plays.
 - Audio runs at the output device's rate (often 48 kHz) and is resampled to and from
   44.1 kHz around the pipeline.
 - `--device coreml` hands what Core ML can run to the GPU / Neural Engine. The first

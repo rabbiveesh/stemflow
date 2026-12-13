@@ -1,6 +1,8 @@
 mod audio;
 mod beats;
 mod bookmarks;
+#[cfg(feature = "connect")]
+mod connect;
 mod control;
 #[cfg(target_os = "macos")]
 mod coreml;
@@ -46,6 +48,21 @@ enum Cmd {
         /// Extra playback buffer in seconds to absorb compute jitter.
         #[arg(long, default_value_t = 0.3)]
         slack: f32,
+        /// Don't be a Spotify Connect speaker. Normally stemflow is one as well as
+        /// grabbing: pick it under Devices in any Spotify app (Premium).
+        #[cfg(feature = "connect")]
+        #[arg(long)]
+        no_connect: bool,
+        /// The speaker's name in Spotify's device list
+        /// [default: "stemflow (<hostname>)"].
+        #[cfg(feature = "connect")]
+        #[arg(long)]
+        connect_name: Option<String>,
+        /// Log in to Spotify through the browser now (for when no Spotify app is on
+        /// this network to pair with). The login is remembered.
+        #[cfg(feature = "connect")]
+        #[arg(long)]
+        spotify_login: bool,
     },
     /// Check the live route without a model: capture the app (taking it off the
     /// speakers) and play it straight back, printing its level every second.
@@ -379,6 +396,12 @@ fn main() -> Result<()> {
             grab,
             output,
             slack,
+            #[cfg(feature = "connect")]
+            no_connect,
+            #[cfg(feature = "connect")]
+            connect_name,
+            #[cfg(feature = "connect")]
+            spotify_login,
         } => {
             let m = live_model(&opts);
             let st = match &m {
@@ -418,6 +441,35 @@ fn main() -> Result<()> {
                 eprintln!("stemflow: no beat click ({} not found)", bpath.display());
                 None
             };
+            // A Spotify Connect speaker next to grabbing (src/connect.rs).
+            #[cfg(feature = "connect")]
+            let speaker = if no_connect {
+                None
+            } else {
+                let name = connect_name.unwrap_or_else(connect::default_name);
+                match connect::start(connect::Opts {
+                    name: name.clone(),
+                    login: spotify_login,
+                }) {
+                    Ok(c) => Some((c, name)),
+                    Err(e) => {
+                        eprintln!("stemflow: no Spotify Connect ({e:#})");
+                        None
+                    }
+                }
+            };
+            #[cfg(not(feature = "connect"))]
+            let speaker: Option<((), String)> = None;
+            #[allow(unused_mut)]
+            let mut player = source::for_app(&grab);
+            #[cfg(feature = "connect")]
+            if let Some((c, _)) = &speaker {
+                player = Box::new(connect::Either {
+                    app: player,
+                    connect: c.clone(),
+                });
+            }
+            let mut player = Some(player);
             // Looping (src/loopdeck.rs) needs a beat model of its own: the click's
             // tracker analyses on its own schedule.
             let deck = if bpath.exists() {
@@ -433,7 +485,7 @@ fn main() -> Result<()> {
                         let c = ctl.clone();
                         let d = loopdeck::Deck::new(
                             looper::Looper::new(Box::new(net)),
-                            source::for_app(&grab),
+                            player.take().unwrap(),
                             Box::new(move || c.touch()),
                         );
                         let _ = ctl.deck.set(d.clone());
@@ -491,7 +543,14 @@ fn main() -> Result<()> {
                     select_mono(&opts, id, m.target);
                     Ok((st, m.target, m.second))
                 };
-            audio::live(st, ctl, tracker, deck, &grab, output, slack, load)
+            #[cfg(feature = "connect")]
+            let extra = speaker.map(|(c, name)| audio::Extra {
+                mix: Box::new(move |x: &mut [f32]| c.mix_into(x)),
+                route: format!("Spotify Connect \"{name}\""),
+            });
+            #[cfg(not(feature = "connect"))]
+            let extra: Option<audio::Extra> = speaker.and(None);
+            audio::live(st, ctl, tracker, deck, &grab, extra, output, slack, load)
         }
         Cmd::Passthrough {
             grab,

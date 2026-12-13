@@ -91,7 +91,14 @@ impl Playback for Play {
     }
 }
 
-pub fn open(grab: &str, output: Option<String>, name: &str, play_frames: usize) -> Result<Io> {
+/// (`_wait`: the null sink's monitor runs whether or not anything plays into it.)
+pub fn open(
+    grab: &str,
+    output: Option<String>,
+    name: &str,
+    play_frames: usize,
+    _wait: bool,
+) -> Result<Io> {
     let output = match output {
         Some(o) => o,
         None => pactl(&["get-default-sink"])?.trim().to_string(),

@@ -19,6 +19,11 @@ realfft = "3"
 serde_json = "1"
 strum = { version = "0.26", features = ["derive"] }
 serde = { version = "1.0.229", features = ["derive"] }
+# Spotify Connect input: librespot decodes in-process into our own sink, so no audio
+# backend features.
+librespot = { version = "0.8", default-features = false, features = ["with-libmdns", "rustls-tls-webpki-roots"], optional = true }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"], optional = true }
+futures-util = { version = "0.3", default-features = false, optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 zbus = "5"
@@ -39,7 +44,8 @@ rubato = "1"
 audioadapter-buffers = "2"
 
 [features]
-default = []
+default = ["connect"]
+connect = ["dep:librespot", "dep:tokio", "dep:futures-util"]
 cuda = ["ort/cuda"]
 
 [profile.release]
