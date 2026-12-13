@@ -31,6 +31,7 @@ ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "
 librespot = { version = "0.8", default-features = false, features = ["with-libmdns", "rustls-tls-webpki-roots"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
 futures-util = { version = "0.3", default-features = false }
+log = "0.4"
 
 # the loop deck's job thread runs in the background (src/loopdeck/mod.rs);
 # src/connect.rs names the speaker after the host

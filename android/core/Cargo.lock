@@ -2767,6 +2767,7 @@ dependencies = [
  "jni",
  "libc",
  "librespot",
+ "log",
  "ort",
  "realfft",
  "serde",

@@ -24,6 +24,7 @@ serde = { version = "1.0.229", features = ["derive"] }
 librespot = { version = "0.8", default-features = false, features = ["with-libmdns", "rustls-tls-webpki-roots"], optional = true }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"], optional = true }
 futures-util = { version = "0.3", default-features = false, optional = true }
+log = { version = "0.4", optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 zbus = "5"
@@ -45,7 +46,7 @@ audioadapter-buffers = "2"
 
 [features]
 default = ["connect"]
-connect = ["dep:librespot", "dep:tokio", "dep:futures-util"]
+connect = ["dep:librespot", "dep:tokio", "dep:futures-util", "dep:log"]
 cuda = ["ort/cuda"]
 
 [profile.release]

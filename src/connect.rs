@@ -100,6 +100,11 @@ impl Sink for FeedSink {
         let AudioPacket::Samples(s) = packet else {
             return Ok(()); // passthrough decoder isn't enabled
         };
+        if !s.is_empty() {
+            self.shared
+                .decoded
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+        }
         let feed = &self.shared.feed;
         let mut q = feed.q.lock().unwrap();
         // (bounded: a capture that stopped reading mustn't wedge the player forever)
@@ -135,6 +140,8 @@ struct Shared {
     track: Mutex<Track>,
     spirc: Mutex<Option<Spirc>>,
     stop: tokio::sync::Notify,
+    /// The player wrote audio (since the last unplayable track).
+    decoded: std::sync::atomic::AtomicBool,
     /// When `read`'s next block is due.
     next: Mutex<Option<Instant>>,
 }
@@ -146,6 +153,7 @@ impl Shared {
             track: Mutex::new(Track::default()),
             spirc: Mutex::new(None),
             stop: tokio::sync::Notify::new(),
+            decoded: std::sync::atomic::AtomicBool::new(false),
             next: Mutex::new(None),
         }
     }
@@ -402,9 +410,48 @@ fn device_id(dir: &std::path::Path) -> String {
     id
 }
 
+/// librespot says what goes wrong through the `log` crate: onto stderr with ours
+/// (logcat on Android). Its warnings and errors, which are events (the audio key
+/// refusals among them); debug builds also get its info lines (pairing,
+/// connecting). Other crates' errors only: symphonia warns about every junk frame.
+struct Logger;
+
+impl log::Log for Logger {
+    fn enabled(&self, m: &log::Metadata) -> bool {
+        if m.target().starts_with("librespot") {
+            m.level() <= max_level()
+        } else {
+            m.level() <= log::Level::Error
+        }
+    }
+    fn log(&self, r: &log::Record) {
+        if self.enabled(r.metadata()) {
+            eprintln!("{} {}: {}", r.level(), r.target(), r.args());
+        }
+    }
+    fn flush(&self) {}
+}
+
+fn max_level() -> log::LevelFilter {
+    if cfg!(debug_assertions) {
+        log::LevelFilter::Info
+    } else {
+        log::LevelFilter::Warn
+    }
+}
+
+/// Unplayable tracks in a row before the speaker pauses: Spotify refusing the
+/// audio keys (librespot-org/librespot#1649) fails every track, and skipping
+/// through the whole queue fires off key requests for all of it.
+const MAX_UNPLAYABLE: u32 = 3;
+
 /// Start the speaker. Its audio is mixed into the capture with
 /// [`Connect::mix_into`]; it keeps (re)connecting in the background.
 pub fn start(opts: Opts) -> Result<Connect> {
+    static LOGGER: Logger = Logger;
+    if log::set_logger(&LOGGER).is_ok() {
+        log::set_max_level(max_level());
+    }
     let c = Connect(Arc::new(Shared::new()));
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
@@ -486,6 +533,7 @@ async fn run(opts: Opts, c: Connect) -> Result<()> {
     let mut task: Option<std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>> = None;
     let mut connecting = creds.is_some();
     let mut restarts: Vec<Instant> = Vec::new();
+    let mut unplayable = 0u32;
     loop {
         tokio::select! {
             _ = c.0.stop.notified() => break,
@@ -535,7 +583,22 @@ async fn run(opts: Opts, c: Connect) -> Result<()> {
             ev = events.recv() => match ev {
                 Some(ev) => {
                     if let PlayerEvent::Unavailable { track_id, .. } = &ev {
+                        // audio since the last failure: a track played in between
+                        if c.0.decoded.swap(false, std::sync::atomic::Ordering::Relaxed) {
+                            unplayable = 0;
+                        }
+                        unplayable += 1;
                         eprintln!("stemflow: Spotify couldn't play {track_id} (skipped)");
+                        if unplayable == MAX_UNPLAYABLE {
+                            eprintln!(
+                                "stemflow: {MAX_UNPLAYABLE} tracks in a row wouldn't play; pausing. \
+                                 If librespot said \"audio key error\" above, Spotify won't \
+                                 let this account play on stemflow's speaker \
+                                 (librespot-org/librespot#1649); grabbing the Spotify app \
+                                 still works."
+                            );
+                            c.pause();
+                        }
                     }
                     c.on_event(&ev);
                 }
