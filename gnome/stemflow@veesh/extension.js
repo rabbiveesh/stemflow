@@ -113,16 +113,25 @@ function unitState(cb) {
 /* The stems a model can isolate, as src/models.rs knows them: a model's id ends in
  * `_<stem>`, or `_<stem>+<stem>` for a model that separates two at once; anything
  * else is a bass model. */
-const STEMS = ['bass', 'bass+vocals', 'vocals', 'other', 'piano', 'guitar', 'drums'];
+const STEMS = ['bass', 'bass+vocals', 'vocals', 'other', 'piano', 'guitar',
+    'lead_guitar+rhythm_guitar', 'lead_guitar', 'rhythm_guitar', 'drums'];
 const STEM_LABELS = {
     bass: 'Bass', 'bass+vocals': 'Bass + vocals', vocals: 'Vocals (karaoke)',
-    other: 'Other (horns, strings…)', piano: 'Piano', guitar: 'Guitar', drums: 'Drums',
+    other: 'Other (horns, strings…)', piano: 'Piano', guitar: 'Guitar',
+    'lead_guitar+rhythm_guitar': 'Lead + rhythm guitar', lead_guitar: 'Lead guitar',
+    rhythm_guitar: 'Rhythm guitar', drums: 'Drums',
 };
+/* Known stems first, longest first (so `_lead_guitar` isn't taken for `_guitar`), then any
+ * other `_<stem>+<stem>` pair. */
+const STEMS_BY_LENGTH = [...STEMS].sort((a, b) => b.length - a.length);
 function stemOf(id) {
+    const known = STEMS_BY_LENGTH.find(s => id.endsWith(`_${s}`));
+    if (known)
+        return known;
     const two = id.match(/_([a-z]+\+[a-z]+)$/);
     if (two)
         return two[1];
-    return STEMS.find(s => id.endsWith(`_${s}`)) || 'bass';
+    return 'bass';
 }
 
 /* A switch row that flips without closing the menu (GNOME's own closes it, which

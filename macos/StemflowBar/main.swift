@@ -152,18 +152,25 @@ func requestAny(_ line: String) -> Any? {
 
 // MARK: - Stems (as src/models.rs knows them)
 
-let stems = ["bass", "bass+vocals", "vocals", "other", "piano", "guitar", "drums"]
+let stems = ["bass", "bass+vocals", "vocals", "other", "piano", "guitar",
+             "lead_guitar+rhythm_guitar", "lead_guitar", "rhythm_guitar", "drums"]
 let stemLabels = [
     "bass": "Bass", "bass+vocals": "Bass + vocals", "vocals": "Vocals (karaoke)",
-    "other": "Other (horns, strings…)", "piano": "Piano", "guitar": "Guitar", "drums": "Drums",
+    "other": "Other (horns, strings…)", "piano": "Piano", "guitar": "Guitar",
+    "lead_guitar+rhythm_guitar": "Lead + rhythm guitar", "lead_guitar": "Lead guitar",
+    "rhythm_guitar": "Rhythm guitar", "drums": "Drums",
 ]
 
-/// A model's id ends in `_<stem>`, or `_<stem>+<stem>`; anything else is a bass model.
+/// A model's id ends in `_<stem>` (known stems first, longest first, so `_lead_guitar` isn't
+/// taken for `_guitar`), or `_<stem>+<stem>`; anything else is a bass model.
 func stemOf(_ id: String) -> String {
+    if let known = stems.sorted(by: { $0.count > $1.count }).first(where: { id.hasSuffix("_\($0)") }) {
+        return known
+    }
     if let r = id.range(of: "_[a-z]+\\+[a-z]+$", options: .regularExpression) {
         return String(id[r].dropFirst())
     }
-    return stems.first { id.hasSuffix("_\($0)") } ?? "bass"
+    return "bass"
 }
 
 func cap(_ s: String) -> String { s.prefix(1).uppercased() + s.dropFirst() }

@@ -28,14 +28,19 @@ object Models {
 
     /** The stems a model can isolate, in menu order (as src/models.rs). */
     /** "bass+vocals": one run of a two-head model gives both, each with its own level. */
-    val STEMS = listOf("bass", "bass+vocals", "vocals", "other", "piano", "guitar", "drums")
+    val STEMS = listOf(
+        "bass", "bass+vocals", "vocals", "other", "piano", "guitar",
+        "lead_guitar+rhythm_guitar", "lead_guitar", "rhythm_guitar", "drums",
+    )
     private val LABELS = mapOf(
         "bass" to "Bass", "bass+vocals" to "Bass + vocals", "vocals" to "Vocals (karaoke)", "other" to "Other (horns, strings…)",
-        "piano" to "Piano", "guitar" to "Guitar", "drums" to "Drums",
+        "piano" to "Piano", "guitar" to "Guitar", "lead_guitar+rhythm_guitar" to "Lead + rhythm guitar",
+        "lead_guitar" to "Lead guitar", "rhythm_guitar" to "Rhythm guitar", "drums" to "Drums",
     )
     fun stemLabel(stem: String) = LABELS[stem] ?: stem
 
-    private val pattern = Regex("""(.+)_(${STEMS.joinToString("|") { Regex.escape(it) }})_(\d+)\.tflite""")
+    // The name lazily, the stems longest first: `_lead_guitar_` is not `_lead` + `_guitar_`.
+    private val pattern = Regex("""(.+?)_(${STEMS.sortedByDescending { it.length }.joinToString("|") { Regex.escape(it) }})_(\d+)\.tflite""")
 
     fun all(c: Context): List<Model> =
         listOfNotNull(c.filesDir, c.getExternalFilesDir(null))
