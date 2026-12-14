@@ -13,10 +13,12 @@
 //! The target can also be boosted past full, up to `MAX_BASS` (200% = twice as loud,
 //! +10 dB); the player's limiter keeps the louder mix from clipping.
 //!
-//! A model with a second stem (`bsrofo_sw_bass+vocals`) adds a third level of its own
-//! (D-Bus `Second` names the stem, `SecondLevel` sets it, 0..1): bass, vocals and the
-//! band (everything else) are then three plain levels, and "Band" no longer includes
-//! the vocals. The one-line balance still moves bass against band only.
+//! A model with more stems (`bsrofo_sw_bass+vocals`, `..._bass+vocals+lead_guitar+rhythm_guitar`)
+//! adds a level for each of them, 0..1 (D-Bus `Stems` lists every stem the model plays, the
+//! target first; `StemLevels` their levels, the target's included): the target, each extra
+//! stem and the band (everything else) are then plain levels, and "Band" no longer includes
+//! the extras. `Second`/`SecondLevel` are the first extra, for UIs that know only two. The
+//! one-line balance still moves the target against the band only.
 
 #[cfg(target_os = "linux")]
 use anyhow::Result;
@@ -26,6 +28,27 @@ use std::sync::{Arc, Mutex};
 
 /// Highest target level: 2.0 sounds twice as loud as the original (+10 dB).
 pub const MAX_BASS: f32 = 2.0;
+
+/// Stems a model can play besides its target (bass + vocals + lead + rhythm guitar: 3).
+pub const MAX_EXTRAS: usize = 3;
+
+/// Every gain the player mixes with: the target, the band, then each extra stem (0 for
+/// the ones the model doesn't have).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Gains {
+    pub target: f32,
+    pub band: f32,
+    pub extras: [f32; MAX_EXTRAS],
+}
+
+impl Gains {
+    /// Only the band (the plain, unseparated mix plays from the band's place).
+    pub const PLAIN: Gains = Gains {
+        target: 0.0,
+        band: 1.0,
+        extras: [0.0; MAX_EXTRAS],
+    };
+}
 
 /// Perceived loudness (0.5 = half as loud, 2 = twice as loud) to amplitude: 10 dB per
 /// doubling, i.e. gain = p^(log2(10)/2) ≈ p^1.66.
@@ -54,9 +77,9 @@ pub struct Control {
     generation: AtomicU64,
     bass: AtomicU32,
     band: AtomicU32,
-    /// A two-stem model's second stem ("vocals") and its loudness (0..1).
-    second: Mutex<Option<&'static str>>,
-    second_level: AtomicU32,
+    /// A multi-stem model's other stems ("vocals", ...) and their loudness (0..1).
+    extras: Mutex<Vec<&'static str>>,
+    extra_levels: [AtomicU32; MAX_EXTRAS],
     /// Latest model run time in microseconds, and how many runs overran the hop.
     pub compute_us: AtomicU64,
     pub overruns: AtomicU64,
@@ -85,7 +108,9 @@ impl Control {
             ..Default::default()
         };
         c.set_levels(bass, band);
-        c.set_second_level(1.0);
+        for i in 0..MAX_EXTRAS {
+            c.set_extra_level(i, 1.0);
+        }
         Arc::new(c)
     }
     /// Something the UIs show changed (from another thread): re-announce it.
@@ -163,25 +188,55 @@ impl Control {
     pub fn target(&self) -> &'static str {
         *self.target.lock().unwrap()
     }
-    pub fn second(&self) -> Option<&'static str> {
-        *self.second.lock().unwrap()
+    /// The running model's stems besides the target, in its order (at most `MAX_EXTRAS`).
+    pub fn extras(&self) -> Vec<&'static str> {
+        self.extras.lock().unwrap().clone()
     }
-    pub fn set_second(&self, second: Option<&'static str>) {
-        *self.second.lock().unwrap() = second;
+    pub fn set_extras(&self, extras: &[&'static str]) {
+        *self.extras.lock().unwrap() = extras.iter().copied().take(MAX_EXTRAS).collect();
+    }
+    pub fn extra_level(&self, i: usize) -> f32 {
+        self.extra_levels
+            .get(i)
+            .map_or(0.0, |a| f32::from_bits(a.load(Ordering::Relaxed)))
+    }
+    pub fn set_extra_level(&self, i: usize, v: f32) {
+        if let Some(a) = self.extra_levels.get(i) {
+            a.store(level(v, 1.0).to_bits(), Ordering::Relaxed);
+        }
+    }
+    /// Every stem the model plays, the target first.
+    pub fn stems(&self) -> Vec<&'static str> {
+        let mut v = vec![self.target()];
+        v.extend(self.extras());
+        v
+    }
+    /// Their levels, in the same order (the target's 0..2, the others' 0..1).
+    pub fn stem_levels(&self) -> Vec<f32> {
+        let mut v = vec![self.levels().0];
+        v.extend((0..self.extras().len()).map(|i| self.extra_level(i)));
+        v
+    }
+    /// Set stem `i` of `stems()` (0 = the target).
+    pub fn set_stem_level(&self, i: usize, v: f32) {
+        match i {
+            0 => self.set_levels(v, self.levels().1),
+            i => self.set_extra_level(i - 1, v),
+        }
+    }
+    /// The first extra stem (a two-stem model's "vocals"), for UIs that know only two.
+    pub fn second(&self) -> Option<&'static str> {
+        self.extras().first().copied()
     }
     pub fn second_level(&self) -> f32 {
-        f32::from_bits(self.second_level.load(Ordering::Relaxed))
+        self.extra_level(0)
     }
     pub fn set_second_level(&self, v: f32) {
-        self.second_level
-            .store(level(v, 1.0).to_bits(), Ordering::Relaxed);
+        self.set_extra_level(0, v)
     }
     /// What the remembered levels are filed under: the target, or "bass+vocals".
     pub fn levels_key(&self) -> String {
-        match self.second() {
-            Some(s) => format!("{}+{s}", self.target()),
-            None => self.target().to_string(),
-        }
+        self.stems().join("+")
     }
     pub fn click(&self) -> bool {
         self.click.load(Ordering::Relaxed)
@@ -249,23 +304,25 @@ impl Control {
     }
     /// For the audio thread: the switch to `id` worked. A new target (or second
     /// stem) brings back the levels last used with it.
-    pub fn switched(&self, id: &str, target: &'static str, second: Option<&'static str>) {
+    pub fn switched(&self, id: &str, target: &'static str, extras: &[&'static str]) {
         self.set_model(id);
         save_model(id);
         let old = self.levels_key();
         *self.target.lock().unwrap() = target;
-        self.set_second(second);
+        self.set_extras(extras);
         let key = self.levels_key();
         if old != key {
-            // a two-stem model the first time: start from the target's own levels
+            // a multi-stem model the first time: start from the target's own levels
             match load_levels(&key).or_else(|| load_levels(target)) {
-                Some((a, b, c)) => {
+                Some((a, b, rest)) => {
                     self.set_levels(a, b);
-                    self.set_second_level(c.unwrap_or(1.0));
+                    for i in 0..MAX_EXTRAS {
+                        self.set_extra_level(i, rest.get(i).copied().unwrap_or(1.0));
+                    }
                 }
                 // first time with vocals, horns, ...: start with them out (play-along)
                 None if target != "bass" => self.set_balance(1.0),
-                None => self.set_second_level(1.0),
+                None => (0..MAX_EXTRAS).for_each(|i| self.set_extra_level(i, 1.0)),
             }
         }
         self.set_status(String::new());
@@ -292,17 +349,28 @@ impl Control {
         let (a, b) = self.levels();
         (loudness_to_gain(a), loudness_to_gain(b))
     }
-    /// (bass, band, second stem) gains. Without a second stem the third is unused.
-    pub fn gains3(&self) -> (f32, f32, f32) {
-        let (a, b) = self.gains();
-        (a, b, loudness_to_gain(self.second_level()))
+    /// Every gain the player mixes with (extras the model doesn't have are 0).
+    pub fn all_gains(&self) -> Gains {
+        let (target, band) = self.gains();
+        let n = self.extras().len();
+        let mut extras = [0.0; MAX_EXTRAS];
+        for (i, e) in extras.iter_mut().enumerate().take(n) {
+            *e = loudness_to_gain(self.extra_level(i));
+        }
+        Gains {
+            target,
+            band,
+            extras,
+        }
     }
     /// Jump to a named mix ("solo", "full", "nobass", "novocals"); `None` if unknown.
     /// One stem: "nobass" and "novocals" both mean "remove the target", so existing
-    /// hotkeys keep working in karaoke. Two stems: each names exactly what it says.
+    /// hotkeys keep working in karaoke. More stems: each names exactly what it says
+    /// ("novocals" takes the vocals out wherever they are; "remove" the second stem).
     pub fn snap(&self, name: &str) -> Option<()> {
         let boost = self.levels().0.max(1.0);
-        if self.second().is_none() {
+        let extras = self.extras();
+        if extras.is_empty() {
             let b = match name {
                 "solo" => -1.0,
                 "full" => 0.0,
@@ -312,15 +380,23 @@ impl Control {
             self.set_balance(b);
             return Some(());
         }
-        let (bass, band, second) = match name {
+        // the extra a "no..." snap takes out: the vocals if there are any, else the first
+        let out = match name {
+            "novocals" => extras.iter().position(|&e| e == "vocals").or(Some(0)),
+            "remove" => Some(0),
+            _ => None,
+        };
+        let (bass, band, rest) = match name {
             "solo" => (boost, 0.0, 0.0),
             "full" => (boost, 1.0, 1.0),
             "nobass" => (0.0, 1.0, 1.0),
-            "novocals" | "remove" => (boost, 1.0, 0.0),
+            "novocals" | "remove" => (boost, 1.0, 1.0),
             _ => return None,
         };
         self.set_levels(bass, band);
-        self.set_second_level(second);
+        for i in 0..extras.len() {
+            self.set_extra_level(i, if Some(i) == out { 0.0 } else { rest });
+        }
         Some(())
     }
     /// Balance in [-1, 1]. When both are below full (advanced mode), the quieter one
@@ -360,16 +436,21 @@ impl Control {
             (a, 100) => format!("{tc} {a}%"),
             (a, b) => format!("{tc} {a}% · Band {b}%"),
         };
-        let Some(v) = self.second() else {
+        let extras = self.extras();
+        if extras.is_empty() {
             return main;
-        };
-        // Three plain levels: name the solo, else whatever isn't at 100%.
+        }
+        // Plain levels: name the solo, else whatever isn't at 100%.
         let cap = |s: &str| format!("{}{}", s[..1].to_uppercase(), &s[1..]);
-        let parts = [
-            (t.to_string(), pct(bass)),
-            (v.to_string(), pct(self.second_level())),
-            ("band".to_string(), pct(band)),
-        ];
+        let label = crate::models::stem_label;
+        let mut parts = vec![(label(t), pct(bass))];
+        parts.extend(
+            extras
+                .iter()
+                .enumerate()
+                .map(|(i, e)| (label(e), pct(self.extra_level(i)))),
+        );
+        parts.push(("band".to_string(), pct(band)));
         let playing: Vec<_> = parts.iter().filter(|(_, p)| *p > 0).collect();
         if let [(name, p)] = playing.as_slice() {
             return match *p {
@@ -453,22 +534,23 @@ fn save_model(id: &str) {
     }
 }
 
-/// Last (target, band, second stem) loudness, if remembered. `key` is
+/// Last (target, band, extra stems...) loudness, if remembered. `key` is
 /// `Control::levels_key`.
-pub fn load_levels(key: &str) -> Option<(f32, f32, Option<f32>)> {
+pub fn load_levels(key: &str) -> Option<(f32, f32, Vec<f32>)> {
     let s = std::fs::read_to_string(state_file(key)?).ok()?;
     let mut it = s.split_whitespace().map(|v| v.parse::<f32>().ok());
-    Some((it.next()??, it.next()??, it.next().flatten()))
+    Some((it.next()??, it.next()??, it.map_while(|v| v).collect()))
 }
 
 pub fn save_levels(ctl: &Control) {
     let (a, b) = ctl.levels();
     if let Some(p) = state_file(&ctl.levels_key()) {
         let _ = std::fs::create_dir_all(p.parent().unwrap());
-        let line = match ctl.second() {
-            Some(_) => format!("{a} {b} {}\n", ctl.second_level()),
-            None => format!("{a} {b}\n"),
-        };
+        let mut line = format!("{a} {b}");
+        for i in 0..ctl.extras().len() {
+            line.push_str(&format!(" {}", ctl.extra_level(i)));
+        }
+        line.push('\n');
         let _ = std::fs::write(p, line);
     }
 }
@@ -497,6 +579,8 @@ impl Service {
         let _ = self.band_changed(em).await;
         let _ = self.second_changed(em).await;
         let _ = self.second_level_changed(em).await;
+        let _ = self.stems_changed(em).await;
+        let _ = self.stem_levels_changed(em).await;
         let _ = self.description_changed(em).await;
         let _ = self.click_changed(em).await;
         let _ = self.meter_changed(em).await;
@@ -572,6 +656,26 @@ impl Service {
         self.ctl.set_second_level(v as f32);
         self.changed(&em).await;
     }
+    /// Every stem the running model plays, the target first ("bass", "vocals", ...).
+    #[zbus(property)]
+    fn stems(&self) -> Vec<String> {
+        self.ctl.stems().iter().map(|s| s.to_string()).collect()
+    }
+    /// The levels of `Stems`, in the same order: the target's 0..2, the others' 0..1.
+    #[zbus(property)]
+    fn stem_levels(&self) -> Vec<f64> {
+        self.ctl.stem_levels().iter().map(|&v| v as f64).collect()
+    }
+    /// Set one stem's level: `i` indexes `Stems` (0 = the target).
+    async fn set_stem_level(
+        &mut self,
+        i: u32,
+        v: f64,
+        #[zbus(signal_emitter)] em: zbus::object_server::SignalEmitter<'_>,
+    ) {
+        self.ctl.set_stem_level(i as usize, v as f32);
+        self.changed(&em).await;
+    }
     /// Human-readable state, e.g. "Band 15%".
     #[zbus(property)]
     fn description(&self) -> String {
@@ -589,6 +693,19 @@ impl Service {
         crate::models::scan(&self.models)
             .into_iter()
             .map(|m| (m.id, m.label))
+            .collect()
+    }
+    /// Every model as (id, label, stem key, stem label): what the Stem picker files it
+    /// under ("bass+vocals", "Bass + vocals"), so no UI keeps its own list of stems.
+    #[zbus(property(emits_changed_signal = "false"))]
+    fn model_info(&self) -> Vec<(String, String, String, String)> {
+        crate::models::scan(&self.models)
+            .into_iter()
+            .map(|m| {
+                let k = m.stem_key();
+                let kl = crate::models::stem_key_label(&k);
+                (m.id, m.label, k, kl)
+            })
             .collect()
     }
     /// The running model's id. Setting it switches models live (a few seconds of
@@ -837,10 +954,14 @@ mod tests {
     #[test]
     fn second_stem() {
         let c = Control::new("bass", 1.0, 1.0);
-        c.set_second(Some("vocals"));
+        c.set_extras(&["vocals"]);
         assert_eq!(c.levels_key(), "bass+vocals");
+        let g3 = |c: &Control| {
+            let g = c.all_gains();
+            (g.target, g.band, g.extras[0])
+        };
         assert_eq!(
-            (c.gains3(), c.describe().as_str()),
+            (g3(&c), c.describe().as_str()),
             ((1.0, 1.0, 1.0), "Full mix")
         );
         for (snap, gains, text) in [
@@ -850,7 +971,7 @@ mod tests {
             ("full", (1.0, 1.0, 1.0), "Full mix"),
         ] {
             c.snap(snap).unwrap();
-            assert_eq!((c.gains3(), c.describe().as_str()), (gains, text), "{snap}");
+            assert_eq!((g3(&c), c.describe().as_str()), (gains, text), "{snap}");
         }
         // three independent levels
         c.set_levels(0.4, 1.0);
@@ -865,5 +986,34 @@ mod tests {
         let k = Control::new("vocals", 1.0, 1.0);
         k.snap("novocals").unwrap();
         assert_eq!(k.describe(), "No vocals");
+    }
+
+    #[test]
+    fn four_stems() {
+        let c = Control::new("bass", 1.0, 1.0);
+        c.set_extras(&["vocals", "lead_guitar", "rhythm_guitar"]);
+        assert_eq!(c.levels_key(), "bass+vocals+lead_guitar+rhythm_guitar");
+        assert_eq!(
+            c.stems(),
+            ["bass", "vocals", "lead_guitar", "rhythm_guitar"]
+        );
+        assert_eq!(c.describe(), "Full mix");
+        // "novocals" finds the vocals among the extras; the rest stay
+        c.snap("novocals").unwrap();
+        assert_eq!(c.stem_levels(), [1.0, 0.0, 1.0, 1.0]);
+        assert_eq!(c.describe(), "No vocals");
+        c.snap("full").unwrap();
+        c.set_stem_level(2, 0.0);
+        assert_eq!(c.describe(), "No lead guitar");
+        c.set_levels(0.0, 0.0);
+        c.set_stem_level(1, 0.0);
+        c.set_stem_level(2, 1.0);
+        c.set_stem_level(3, 0.0);
+        assert_eq!(c.describe(), "Lead guitar solo");
+        let g = c.all_gains();
+        assert_eq!((g.target, g.band, g.extras), (0.0, 0.0, [0.0, 1.0, 0.0]));
+        // a two-stem model leaves the unused extras silent
+        c.set_extras(&["vocals"]);
+        assert_eq!(c.all_gains().extras[1..], [0.0, 0.0]);
     }
 }

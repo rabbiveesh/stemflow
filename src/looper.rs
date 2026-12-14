@@ -38,16 +38,22 @@ const GAP_SKIP: i64 = RATE as i64 / 4;
 /// Beat This! discards this many frames at either edge of a chunk.
 const BORDER: usize = 6;
 
-/// Values per frame: target L R, band L R, second stem L R (a two-stem model's
-/// second stem, e.g. vocals with bass; silent otherwise). Target + band + second is
-/// the mix.
-const CH: usize = 6;
-/// One frame of the three stems.
+/// Values per frame, at most: target L R, band L R, then L R for each of a model's
+/// extra stems (`control::MAX_EXTRAS`; vocals with bass, ...). Target + band + extras is
+/// the mix. The buffers store only what the models so far needed (`Ring::ch`: 6 values,
+/// target, band and one extra, until a model with more stems plays), so one- and
+/// two-stem models cost what they always did.
+const CH: usize = 2 * (2 + crate::control::MAX_EXTRAS);
+/// Values stored per frame before any model needed more.
+const CH_MIN: usize = 6;
+/// One frame of the stems (values past the stored ones are silence).
 pub type Frame = [f32; CH];
 
 /// Stems, interleaved, as i16 (half the memory of f32).
 struct Ring {
     data: Vec<i16>,
+    /// values stored per frame (CH_MIN..=CH)
+    ch: usize,
     cap: usize,
     total: u64,
     /// frames in the last block pushed: how bursty the arrivals are
@@ -63,30 +69,41 @@ fn to_i16(x: f32) -> i16 {
 
 fn frame_of(d: &[i16]) -> Frame {
     let s = 1.0 / 32767.0;
-    std::array::from_fn(|c| d[c] as f32 * s)
+    std::array::from_fn(|c| d.get(c).map_or(0.0, |&x| x as f32 * s))
 }
 
-/// Interleaved stereo stems (`second` may be empty) into frames of CH values.
-fn put(dst: &mut [i16], bass: &[f32], band: &[f32], second: &[f32], i: usize) {
+/// Interleaved stereo stems (an extra may be empty, or missing) into frame `i`'s
+/// `dst.len()` values.
+fn put(dst: &mut [i16], bass: &[f32], band: &[f32], extras: &[&[f32]], i: usize) {
     let z = [0f32; 2];
-    let sec = second.get(2 * i..2 * i + 2).unwrap_or(&z);
-    let v = [
-        bass[2 * i],
-        bass[2 * i + 1],
-        band[2 * i],
-        band[2 * i + 1],
-        sec[0],
-        sec[1],
-    ];
-    for c in 0..CH {
-        dst[c] = to_i16(v[c]);
+    let st = |x: &[f32]| -> [f32; 2] {
+        let v = x.get(2 * i..2 * i + 2).unwrap_or(&z);
+        [v[0], v[1]]
+    };
+    for (c, d) in dst.iter_mut().enumerate() {
+        let v = match c {
+            0 | 1 => bass[2 * i + c],
+            2 | 3 => band[2 * i + c - 2],
+            c => extras.get(c / 2 - 2).map_or(0.0, |e| st(e)[c % 2]),
+        };
+        *d = to_i16(v);
     }
+}
+
+/// `data` (frames of `from` values) as frames of `to` values, the new ones silent.
+fn widen(data: &[i16], from: usize, to: usize) -> Vec<i16> {
+    let mut out = vec![0; data.len() / from * to];
+    for (src, dst) in data.chunks(from).zip(out.chunks_mut(to)) {
+        dst[..from].copy_from_slice(src);
+    }
+    out
 }
 
 impl Ring {
     fn new(frames: usize) -> Self {
         Ring {
-            data: vec![0; CH * frames],
+            data: vec![0; CH_MIN * frames],
+            ch: CH_MIN,
             cap: frames,
             total: 0,
             last_push: 0,
@@ -94,12 +111,20 @@ impl Ring {
         }
     }
 
-    fn push(&mut self, bass: &[f32], band: &[f32], second: &[f32]) {
+    fn push(&mut self, bass: &[f32], band: &[f32], extras: &[&[f32]]) {
+        // a model with more stems than the buffer holds: make room (the past keeps its
+        // stems, the new ones silent there)
+        let need = (4 + 2 * extras.len()).clamp(CH_MIN, CH);
+        if need > self.ch {
+            self.data = widen(&self.data, self.ch, need);
+            self.ch = need;
+        }
+        let ch = self.ch;
         let n = bass.len() / 2;
         for i in 0..n {
-            let k = CH * ((self.total as usize + i) % self.cap);
-            put(&mut self.data[k..k + CH], bass, band, second, i);
-            if self.data[k..k + CH].iter().any(|&x| x != 0) {
+            let k = ch * ((self.total as usize + i) % self.cap);
+            put(&mut self.data[k..k + ch], bass, band, extras, i);
+            if self.data[k..k + ch].iter().any(|&x| x != 0) {
                 self.sound_end = self.total + i as u64 + 1;
             }
         }
@@ -116,8 +141,8 @@ impl Ring {
         if f < self.oldest() as i64 || f >= self.total as i64 {
             return [0.0; CH];
         }
-        let k = CH * (f as usize % self.cap);
-        frame_of(&self.data[k..k + CH])
+        let k = self.ch * (f as usize % self.cap);
+        frame_of(&self.data[k..k + self.ch])
     }
 }
 
@@ -127,11 +152,13 @@ impl Ring {
 struct Clip {
     from: u64,
     data: Vec<i16>,
+    /// values per frame (the ring's when it was taken)
+    ch: usize,
 }
 
 impl Clip {
     fn frames(&self) -> usize {
-        self.data.len() / CH
+        self.data.len() / self.ch
     }
 
     /// Whether it has the music of frames [from, to].
@@ -143,9 +170,11 @@ impl Clip {
     /// zeros at the end of the buffer.
     fn music_end(&self) -> u64 {
         let n = self.frames();
-        let last = (0..n)
-            .rev()
-            .find(|&i| self.data[CH * i..CH * (i + 1)].iter().any(|&x| x != 0));
+        let last = (0..n).rev().find(|&i| {
+            self.data[self.ch * i..self.ch * (i + 1)]
+                .iter()
+                .any(|&x| x != 0)
+        });
         self.from + last.map_or(0, |i| i as u64 + 1)
     }
 
@@ -154,27 +183,37 @@ impl Clip {
         if i < 0 || i as usize >= self.frames() {
             return [0.0; CH];
         }
-        let k = CH * i as usize;
-        frame_of(&self.data[k..k + CH])
+        let k = self.ch * i as usize;
+        frame_of(&self.data[k..k + self.ch])
     }
 }
 
-/// Frame `v` into frame `i` of the three interleaved stereo outputs (`second` may be
-/// empty when the caller doesn't take it).
-fn write(v: &Frame, i: usize, bass: &mut [f32], band: &mut [f32], second: &mut [f32]) {
+/// Frame `v` into frame `i` of the interleaved stereo outputs (an extra's buffer may be
+/// empty when the caller doesn't take it; extras past the given ones are dropped).
+fn write(v: &Frame, i: usize, bass: &mut [f32], band: &mut [f32], extras: &mut [Vec<f32>]) {
     bass[2 * i] = v[0];
     bass[2 * i + 1] = v[1];
     band[2 * i] = v[2];
     band[2 * i + 1] = v[3];
-    if second.len() >= 2 * i + 2 {
-        second[2 * i] = v[4];
-        second[2 * i + 1] = v[5];
+    for (j, e) in extras
+        .iter_mut()
+        .enumerate()
+        .take(crate::control::MAX_EXTRAS)
+    {
+        if e.len() >= 2 * i + 2 {
+            e[2 * i] = v[4 + 2 * j];
+            e[2 * i + 1] = v[5 + 2 * j];
+        }
     }
 }
 
 /// The mix (all stems) of a frame, stereo.
 fn mixed(v: &Frame) -> [f32; 2] {
-    [v[0] + v[2] + v[4], v[1] + v[3] + v[5]]
+    let mut m = [0.0; 2];
+    for (c, x) in v.iter().enumerate() {
+        m[c % 2] += x;
+    }
+    m
 }
 
 /// The network's view of the analysed stretch, kept for re-decoding.
@@ -237,6 +276,8 @@ struct State {
     /// The stretcher while speed or pitch is changed, and its output not yet played:
     /// CH + 1 values per frame (the stems, then the click).
     stretch: Option<Stretch>,
+    /// values per frame the stretcher runs on (the clip's)
+    stretch_ch: usize,
     fifo: Vec<f32>,
     frac: f64,
 }
@@ -380,6 +421,7 @@ impl Looper {
                 semis: 0.0,
                 keep_pitch: true,
                 stretch: None,
+                stretch_ch: 0,
                 fifo: Vec::new(),
                 frac: 0.0,
             }),
@@ -387,10 +429,10 @@ impl Looper {
         }
     }
 
-    /// Interleaved stereo stems, in play order, every frame (`second` empty for a
-    /// one-stem model).
-    pub fn push(&self, bass: &[f32], band: &[f32], second: &[f32]) {
-        self.ring.lock().unwrap().push(bass, band, second);
+    /// Interleaved stereo stems, in play order, every frame (`extras`: a multi-stem
+    /// model's other stems, none for a one-stem model).
+    pub fn push(&self, bass: &[f32], band: &[f32], extras: &[&[f32]]) {
+        self.ring.lock().unwrap().push(bass, band, extras);
     }
 
     pub fn total(&self) -> u64 {
@@ -493,12 +535,13 @@ impl Looper {
             .saturating_sub((ANALYSE_S * RATE) as u64)
             .max(ring.oldest())
             .min(to);
-        let mut data = Vec::with_capacity(CH * (to - from) as usize);
+        let ch = ring.ch;
+        let mut data = Vec::with_capacity(ch * (to - from) as usize);
         for f in from..to {
-            let k = CH * (f as usize % ring.cap);
-            data.extend_from_slice(&ring.data[k..k + CH]);
+            let k = ch * (f as usize % ring.cap);
+            data.extend_from_slice(&ring.data[k..k + ch]);
         }
-        Clip { from, data }
+        Clip { from, data, ch }
     }
 
     /// Beat This! over a clip's mono mix.
@@ -1029,14 +1072,14 @@ impl Looper {
         &self,
         bass: &mut [f32],
         band: &mut [f32],
-        second: &mut [f32],
+        extras: &mut [Vec<f32>],
         click: &mut [f32],
         n: usize,
         advance: usize,
     ) -> Option<i64> {
         let mut st = self.state.lock().unwrap();
         if !st.playing && st.tail.is_some() {
-            return Some(self.read_tail(&mut st, bass, band, second, click, n, advance));
+            return Some(self.read_tail(&mut st, bass, band, extras, click, n, advance));
         }
         if !st.playing || st.grid.is_none() {
             return None;
@@ -1048,14 +1091,14 @@ impl Looper {
         if st.held {
             // silence, and the loop stays where it is
             for i in 0..n {
-                write(&[0.0; CH], i, bass, band, second);
+                write(&[0.0; CH], i, bass, band, extras);
             }
             click[..n].fill(0.0);
             let start = st.grid.as_ref().unwrap().beats[st.a].round() as i64;
             return Some(start + st.pos as i64);
         }
         if !st.plain() {
-            return self.read_stretched(&mut st, len, bass, band, second, click, n, advance);
+            return self.read_stretched(&mut st, len, bass, band, extras, click, n, advance);
         }
         if st.stretch.is_some() {
             st.resync();
@@ -1068,7 +1111,7 @@ impl Looper {
         for i in 0..n {
             let p = (st.pos + i) % len;
             let v = loop_frame(ring, start, len, p);
-            write(&v, i, bass, band, second);
+            write(&v, i, bass, band, extras);
         }
         if st.click {
             for k in st.a..st.b {
@@ -1097,7 +1140,7 @@ impl Looper {
         len: usize,
         bass: &mut [f32],
         band: &mut [f32],
-        second: &mut [f32],
+        extras: &mut [Vec<f32>],
         click: &mut [f32],
         n: usize,
         advance: usize,
@@ -1113,24 +1156,28 @@ impl Looper {
         let State {
             clip,
             stretch,
+            stretch_ch,
             fifo,
             frac,
             pos,
             ..
         } = st;
         let clip = clip.as_ref()?;
-        if stretch.is_none() {
-            let mut s = Stretch::new(CH, RATE as f32, false);
+        // only the stored stems go through the stretcher (its cost is per channel)
+        let nch = clip.ch;
+        if stretch.is_none() || *stretch_ch != nch {
+            let mut s = Stretch::new(nch, RATE as f32, false);
             s.set_transpose(factor);
             // pre-roll: the audio just before the position, so it starts at full level
             let pre = s.input_latency();
-            let mut x = Vec::with_capacity(CH * pre);
+            let mut x = Vec::with_capacity(nch * pre);
             for k in 0..pre {
                 let p = (*pos + len * (pre / len + 1) - pre + k) % len;
-                x.extend(loop_frame(clip, start, len, p));
+                x.extend_from_slice(&loop_frame(clip, start, len, p)[..nch]);
             }
             s.seek(&x, speed);
             *stretch = Some(s);
+            *stretch_ch = nch;
             fifo.clear();
             *frac = 0.0;
         }
@@ -1138,15 +1185,15 @@ impl Looper {
         s.set_transpose(factor);
         let lag = s.input_latency() as f64 + s.output_latency() as f64 * speed;
         let mut input = Vec::new();
-        let mut out = vec![0f32; CH * STRETCH_BLOCK];
-        while fifo.len() / (CH + 1) < n {
+        let mut out = vec![0f32; nch * STRETCH_BLOCK];
+        while fifo.len() / (nch + 1) < n {
             let want = STRETCH_BLOCK as f64 * speed + *frac;
             let k = want.floor() as usize;
             *frac = want - k as f64;
             let src0 = *pos as f64;
             input.clear();
             for j in 0..k {
-                input.extend(loop_frame(clip, start, len, (*pos + j) % len));
+                input.extend_from_slice(&loop_frame(clip, start, len, (*pos + j) % len)[..nch]);
             }
             *pos = (*pos + k) % len;
             s.process(&input, &mut out);
@@ -1163,18 +1210,18 @@ impl Looper {
                         }
                     }
                 }
-                fifo.extend_from_slice(&out[CH * j..CH * j + CH]);
+                fifo.extend_from_slice(&out[nch * j..nch * j + nch]);
                 fifo.push(c);
             }
         }
-        const W: usize = CH + 1;
+        let w = nch + 1;
         for i in 0..n {
-            let f = &fifo[W * i..W * i + W];
-            let v: Frame = std::array::from_fn(|c| f[c]);
-            write(&v, i, bass, band, second);
-            click[i] = f[CH];
+            let f = &fifo[w * i..w * i + w];
+            let v: Frame = std::array::from_fn(|c| if c < nch { f[c] } else { 0.0 });
+            write(&v, i, bass, band, extras);
+            click[i] = f[nch];
         }
-        fifo.drain(..W * advance.min(fifo.len() / W));
+        fifo.drain(..w * advance.min(fifo.len() / w));
         Some(start + *pos as i64)
     }
 
@@ -1196,7 +1243,7 @@ impl Looper {
         st: &mut State,
         bass: &mut [f32],
         band: &mut [f32],
-        second: &mut [f32],
+        extras: &mut [Vec<f32>],
         click: &mut [f32],
         n: usize,
         advance: usize,
@@ -1216,7 +1263,7 @@ impl Looper {
         if st.tail_wait && ahead < margin {
             st.tail = Some(c);
             for i in 0..n {
-                write(&[0.0; CH], i, bass, band, second);
+                write(&[0.0; CH], i, bass, band, extras);
             }
             return first;
         }
@@ -1237,11 +1284,11 @@ impl Looper {
                     c = j; // sound again after a pause: jump over the pause
                     v = ring.at(c);
                 } else if j >= total && j - c >= GAP_SKIP {
-                    write(&[0.0; CH], i, bass, band, second); // still paused: wait here
+                    write(&[0.0; CH], i, bass, band, extras); // still paused: wait here
                     continue;
                 }
             }
-            write(&v, i, bass, band, second);
+            write(&v, i, bass, band, extras);
             if c < total {
                 c += 1;
             }
@@ -1450,20 +1497,25 @@ impl Looper {
     }
 
     /// Put re-separated stems into the loop's copy from frame `from` (what is outside
-    /// the copy is dropped; `second` empty for a one-stem model).
-    pub fn replace(&self, from: i64, bass: &[f32], band: &[f32], second: &[f32]) {
+    /// the copy is dropped; `extras` none for a one-stem model).
+    pub fn replace(&self, from: i64, bass: &[f32], band: &[f32], extras: &[&[f32]]) {
         // The buffer first: a copy taken from here on has it, and one taken before is
         // caught by `stem_gen`, or is already in place and gets written below.
         {
             let mut ring = self.ring.lock().unwrap();
-            let (lo, hi, cap) = (ring.oldest() as i64, ring.total as i64, ring.cap);
+            let need = (4 + 2 * extras.len()).clamp(CH_MIN, CH);
+            if need > ring.ch {
+                ring.data = widen(&ring.data, ring.ch, need);
+                ring.ch = need;
+            }
+            let (lo, hi, cap, ch) = (ring.oldest() as i64, ring.total as i64, ring.cap, ring.ch);
             for i in 0..bass.len() / 2 {
                 let f = from + i as i64;
                 if f < lo || f >= hi {
                     continue;
                 }
-                let k = CH * (f as usize % cap);
-                put(&mut ring.data[k..k + CH], bass, band, second, i);
+                let k = ch * (f as usize % cap);
+                put(&mut ring.data[k..k + ch], bass, band, extras, i);
             }
         }
         let mut st = self.state.lock().unwrap();
@@ -1474,8 +1526,10 @@ impl Looper {
             if k < 0 || k as usize >= c.frames() {
                 continue;
             }
-            let k = CH * k as usize;
-            put(&mut c.data[k..k + CH], bass, band, second, i);
+            // (stems the copy has no room for are dropped: it plays them as before)
+            let k = c.ch * k as usize;
+            let ch = c.ch;
+            put(&mut c.data[k..k + ch], bass, band, extras, i);
         }
     }
 
@@ -1498,29 +1552,32 @@ pub fn restem<S: Separator>(l: &Looper, eng: &mut Streamer<S>, full: bool) -> Re
     let n = need.div_ceil(hop) * hop;
     let mix = l.clip_mix(s0, n);
     eng.reset();
-    let (mut bass, mut band, mut second) = (
-        Vec::with_capacity(2 * n),
-        Vec::with_capacity(2 * n),
-        Vec::new(),
-    );
+    let (mut bass, mut band) = (Vec::with_capacity(2 * n), Vec::with_capacity(2 * n));
+    let mut extras: Vec<Vec<f32>> = Vec::new();
     for chunk in mix.chunks_exact(2 * hop) {
         let st = eng.process(chunk)?;
         bass.extend(st.bass);
         band.extend(st.band);
-        if let Some(e) = st.extra.into_iter().next() {
-            second.extend(e);
+        extras.resize_with(extras.len().max(st.extra.len()), Vec::new);
+        for (e, x) in extras.iter_mut().zip(st.extra) {
+            e.extend(x);
         }
     }
     eng.reset();
     // output frame k is input frame s0 + k - delay
     let k0 = (from - s0) as usize + delay;
     let k1 = (to - s0) as usize + delay;
-    let sec = if second.len() >= 2 * k1 {
-        &second[2 * k0..2 * k1]
-    } else {
-        &[][..]
-    };
-    l.replace(from, &bass[2 * k0..2 * k1], &band[2 * k0..2 * k1], sec);
+    let ex: Vec<&[f32]> = extras
+        .iter()
+        .map(|e| {
+            if e.len() >= 2 * k1 {
+                &e[2 * k0..2 * k1]
+            } else {
+                &[][..]
+            }
+        })
+        .collect();
+    l.replace(from, &bass[2 * k0..2 * k1], &band[2 * k0..2 * k1], &ex);
     l.stems_done(from, to);
     Ok(true)
 }
@@ -1552,6 +1609,7 @@ mod tests {
             st.clip = Some(Clip {
                 from: 0,
                 data: vec![],
+                ch: CH_MIN,
             });
             st.a = 8;
             st.b = 16;
@@ -1624,7 +1682,8 @@ mod tests {
         let s = RATE as i64;
         l.state.lock().unwrap().clip = Some(Clip {
             from: 0,
-            data: vec![1; CH * 20 * RATE],
+            data: vec![1; CH_MIN * 20 * RATE],
+            ch: CH_MIN,
         });
         l.mark_gap(2 * s, 3 * s);
         assert!(!l.continuous(0, 4 * s));
@@ -1756,5 +1815,23 @@ mod tests {
         assert_eq!(r.oldest(), 2);
         assert_eq!(r.at(1), [0.0; CH]);
         assert!((r.at(5)[0] - 0.10).abs() < 1e-3);
+    }
+
+    /// A model with more stems widens the buffer: the past keeps its stems, the new
+    /// ones are silent there, and only what is stored is kept per frame.
+    #[test]
+    fn ring_widens_for_more_stems() {
+        let mut r = Ring::new(8);
+        let one = vec![0.25f32; 4];
+        r.push(&one, &one, &[&one]);
+        assert_eq!((r.ch, r.data.len()), (CH_MIN, CH_MIN * 8));
+        let three = vec![0.5f32; 4];
+        r.push(&three, &three, &[&three, &three, &three]);
+        assert_eq!((r.ch, r.data.len()), (CH, CH * 8));
+        let old = r.at(0);
+        assert!((old[4] - 0.25).abs() < 1e-3 && old[6] == 0.0 && old[9] == 0.0);
+        let new = r.at(2);
+        assert!((new[9] - 0.5).abs() < 1e-3);
+        assert!((mixed(&new)[0] - 2.5).abs() < 1e-3);
     }
 }
