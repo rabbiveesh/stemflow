@@ -7,7 +7,8 @@ frame count is fixed: T = 1 + window / 512. Measured on an M5 at T = 259 (3 s):
 fp16 on the GPU 0.31 s per window, fp32 on the GPU 0.78 s, CPU (ONNX) 2.1 s. The
 Neural Engine is slow for it (2.6 s), so stemflow runs these on CPU+GPU.
 
-Usage: .venv/bin/python -I export_bsrofo_coreml.py ../models/ext/bsrofo ../models [stem] [seconds,...] [fp16|fp32]
+Usage: .venv/bin/python -I export_bsrofo_coreml.py ../models/ext/bsrofo ../models [stem] [seconds,...] [fp16|fp32] [--finetune PT]
+(--finetune: a fine-tune's stems, e.g. lead_guitar,rhythm_guitar, as in export_bsrofo.py)
 Writes bsrofo_sw_<stem>.t<T>.mlpackage (fp32 adds .fp32 before .mlpackage), which
 stemflow picks for --sep bsrofo --window <seconds> on --device coreml. Default
 window 3 s, fp16. Conversion works on Linux too; only running it needs a Mac.
@@ -23,7 +24,7 @@ import numpy as np  # noqa: E402
 import rotary_embedding_torch.rotary_embedding_torch as rot  # noqa: E402
 import torch  # noqa: E402
 
-from export_bsrofo import HOP, Core, load, stft, test_mix  # noqa: E402
+from export_bsrofo import HOP, Core, args, load, stft, test_mix  # noqa: E402
 
 # coremltools can't convert the einsum('..., f -> ... f') that builds the rotary
 # frequency table; it's an outer product.
@@ -35,15 +36,13 @@ def _einsum(eq, *xs):
 
 rot.einsum = _einsum
 
-src_dir = Path(sys.argv[1] if len(sys.argv) > 1 else "../models/ext/bsrofo")
-out_dir = Path(sys.argv[2] if len(sys.argv) > 2 else "../models")
-STEMS = (sys.argv[3] if len(sys.argv) > 3 else "bass").split(",")
-WINDOWS = [float(w) for w in (sys.argv[4] if len(sys.argv) > 4 else "3").split(",")]
-FP32 = (sys.argv[5] if len(sys.argv) > 5 else "fp16") == "fp32"
+src_dir, out_dir, STEMS, FT, rest = args()
+WINDOWS = [float(w) for w in (rest[0] if rest else "3").split(",")]
+FP32 = (rest[1] if len(rest) > 1 else "fp16") == "fp32"
 STEM = "+".join(STEMS)
 
-m, head_idx = load(src_dir, STEMS)
-core = Core(m, head_idx).eval()
+m, spec = load(src_dir, STEMS, FT)
+core = Core(m, spec).eval()
 for w in WINDOWS:
     n = round(w * 44100)
     frames = 1 + n // HOP

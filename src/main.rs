@@ -124,6 +124,12 @@ enum Target {
     Other,
     Piano,
     Guitar,
+    /// the lead guitar alone (a fine-tune: tools/export_bsrofo.py --finetune)
+    #[value(name = "lead_guitar")]
+    LeadGuitar,
+    /// the rhythm guitar: the whole guitar minus the lead
+    #[value(name = "rhythm_guitar")]
+    RhythmGuitar,
     Drums,
 }
 
@@ -135,6 +141,8 @@ impl Target {
             Target::Other => "other",
             Target::Piano => "piano",
             Target::Guitar => "guitar",
+            Target::LeadGuitar => "lead_guitar",
+            Target::RhythmGuitar => "rhythm_guitar",
             Target::Drums => "drums",
         }
     }
