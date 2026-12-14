@@ -18,6 +18,9 @@ use anyhow::Result;
 /// Below this (-80 dBFS) the input counts as silence and the model isn't run.
 const SILENCE: f32 = 1e-4;
 
+/// Stems a model can play besides its target (bass + vocals + lead + rhythm guitar: 3).
+pub const MAX_EXTRAS: usize = 3;
+
 /// One hop of output, unmixed: the bass and everything else ("band" = mix - bass),
 /// each interleaved stereo. Levels are applied at playback, so a level change is
 /// heard right away instead of after the model's lookahead and buffers.

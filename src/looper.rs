@@ -43,7 +43,7 @@ const BORDER: usize = 6;
 /// the mix. The buffers store only what the models so far needed (`Ring::ch`: 6 values,
 /// target, band and one extra, until a model with more stems plays), so one- and
 /// two-stem models cost what they always did.
-const CH: usize = 2 * (2 + crate::control::MAX_EXTRAS);
+const CH: usize = 2 * (2 + crate::stream::MAX_EXTRAS);
 /// Values stored per frame before any model needed more.
 const CH_MIN: usize = 6;
 /// One frame of the stems (values past the stored ones are silence).
@@ -198,7 +198,7 @@ fn write(v: &Frame, i: usize, bass: &mut [f32], band: &mut [f32], extras: &mut [
     for (j, e) in extras
         .iter_mut()
         .enumerate()
-        .take(crate::control::MAX_EXTRAS)
+        .take(crate::stream::MAX_EXTRAS)
     {
         if e.len() >= 2 * i + 2 {
             e[2 * i] = v[4 + 2 * j];

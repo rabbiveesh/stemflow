@@ -10,7 +10,12 @@ import java.io.File
  * other for the horns, ...), and each stem remembers the model last used for it.
  */
 object Models {
-    class Model(val file: File, val name: String, val stem: String, val samples: Int) {
+    /** `stem`: the Stem picker entry ("bass+vocals"), `stemLabel` its label, `stems` the
+     *  model's stems in order, `rank` its place in the picker: all from the core. */
+    class Model(
+        val file: File, val name: String, val stem: String, val samples: Int,
+        val stemLabel: String, val stems: List<String>, val rank: Int,
+    ) {
         val id get() = file.name.removeSuffix(".tflite")
         val seconds get() = samples / 44100f
         val label get() = "%s · %.1f s window".format(name, seconds)
@@ -26,39 +31,35 @@ object Models {
         val roformer get() = name.startsWith("bsrofo")
     }
 
-    /** The stems a model can isolate, in menu order (as src/models.rs). */
-    /** "bass+vocals": one run of a two-head model gives both, each with its own level. */
-    val STEMS = listOf(
-        "bass", "bass+vocals", "vocals", "other", "piano", "guitar",
-        "lead_guitar+rhythm_guitar", "lead_guitar", "rhythm_guitar", "drums",
-    )
-    private val LABELS = mapOf(
-        "bass" to "Bass", "bass+vocals" to "Bass + vocals", "vocals" to "Vocals (karaoke)", "other" to "Other (horns, strings…)",
-        "piano" to "Piano", "guitar" to "Guitar", "lead_guitar+rhythm_guitar" to "Lead + rhythm guitar",
-        "lead_guitar" to "Lead guitar", "rhythm_guitar" to "Rhythm guitar", "drums" to "Drums",
-    )
-    fun stemLabel(stem: String) = LABELS[stem] ?: stem
+    // `<model>_<samples>.tflite`; which stems `<model>` names is the core's call
+    private val pattern = Regex("""(.+)_(\d+)\.tflite""")
 
-    // The name lazily, the stems longest first: `_lead_guitar_` is not `_lead` + `_guitar_`.
-    private val pattern = Regex("""(.+?)_(${STEMS.sortedByDescending { it.length }.joinToString("|") { Regex.escape(it) }})_(\d+)\.tflite""")
+    /** A file's model, if the core says its name is one ("beat_this_..." isn't). */
+    private fun model(f: File): Model? {
+        val m = pattern.matchEntire(f.name) ?: return null
+        val base = m.groupValues[1]
+        val info = try { Native.modelStem(base) } catch (e: RuntimeException) { return null }
+        val key = info[0]
+        return Model(f, base.removeSuffix("_$key"), key, m.groupValues[2].toInt(), info[1], info.drop(3), info[2].toInt())
+    }
 
     fun all(c: Context): List<Model> =
         listOfNotNull(c.filesDir, c.getExternalFilesDir(null))
             .flatMap { it.listFiles()?.toList() ?: emptyList() }
-            .mapNotNull { f ->
-                pattern.matchEntire(f.name)?.let { m ->
-                    Model(f, m.groupValues[1], m.groupValues[2], m.groupValues[3].toInt())
-                }
-            }
+            .mapNotNull { model(it) }
             .sortedWith(compareBy({ it.name }, { -it.samples }))
+
+    /** A Stem picker entry's label, from the core. */
+    fun stemLabel(c: Context, stem: String) = all(c).firstOrNull { it.stem == stem }?.stemLabel ?: stem
+
+    /** The model's stems for a picker entry ("bass+vocals" -> bass, vocals). */
+    fun stemsOf(c: Context, stem: String) = all(c).firstOrNull { it.stem == stem }?.stems ?: stem.split('+')
 
     private fun prefs(c: Context) = c.getSharedPreferences("models", Context.MODE_PRIVATE)
 
-    /** The stems there is a model for. */
-    fun stems(c: Context): List<String> {
-        val have = all(c).map { it.stem }.toSet()
-        return STEMS.filter { it in have }
-    }
+    /** The stems there is a model for, in the core's menu order. */
+    fun stems(c: Context): List<String> =
+        all(c).sortedWith(compareBy({ it.rank }, { it.stem })).map { it.stem }.distinct()
 
     /** The stem the controls act on: the one picked, while there is a model for it. */
     fun target(c: Context): String {

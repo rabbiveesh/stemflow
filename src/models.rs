@@ -104,7 +104,7 @@ fn split_extras(name: &str) -> (&str, Vec<&'static str>) {
         extras.insert(0, t);
         rest = head;
     }
-    if extras.len() > crate::control::MAX_EXTRAS {
+    if extras.len() > crate::stream::MAX_EXTRAS {
         return (name, Vec::new());
     }
     (rest, extras)
@@ -191,6 +191,13 @@ pub fn scan(dir: &Path) -> Vec<Model> {
     let rank = |t: &str| STEMS.iter().position(|s| *s == t);
     out.sort_by_key(|m| (rank(m.target), m.id.contains('/'), m.id.clone()));
     out
+}
+
+/// What a file named `name` (no extension) would be, wherever it is: the Android app
+/// asks this for its `.tflite` models.
+#[allow(dead_code)] // the Android core
+pub fn find_name(name: &str) -> Option<Model> {
+    model(Path::new(""), &PathBuf::from(format!("{name}.onnx")))
 }
 
 pub fn find(dir: &Path, id: &str) -> Option<Model> {

@@ -23,6 +23,9 @@ mod loopdeck;
 mod looper;
 #[path = "../../../src/model.rs"]
 mod model;
+#[path = "../../../src/models.rs"]
+#[allow(dead_code)] // the desktop's model scanning; the app asks only for a file's stems
+mod models;
 #[path = "../../../src/mono.rs"]
 mod mono;
 #[path = "../../../src/songmap.rs"]
@@ -92,48 +95,130 @@ impl Limiter {
     }
 }
 
+use stream::MAX_EXTRAS;
+
 struct Mixer {
-    g: (f32, f32, f32),
+    /// gains last applied: target, band, then each extra stem
+    g: [f32; 2 + MAX_EXTRAS],
     lim: Limiter,
 }
 
 impl Mixer {
-    /// `bass`/`band`/`second` hold `block` frames to play followed by the frames after
-    /// them (the limiter's lookahead); `second` is empty for a one-stem model. Returns
-    /// the `block` frames to play.
+    /// `bass`/`band` and each of `extras` hold `block` frames to play followed by the
+    /// frames after them (the limiter's lookahead); an extra may be empty (the model has
+    /// fewer). `levels`: target, band, then each extra's perceived loudness. Returns the
+    /// `block` frames to play.
     fn mix(
         &mut self,
         bass: &[f32],
         band: &[f32],
-        second: &[f32],
+        extras: &[Vec<f32>],
         block: usize,
-        levels: (f32, f32, f32),
+        levels: &[f32],
     ) -> Vec<f32> {
-        let target = (
-            loudness_to_gain(levels.0),
-            loudness_to_gain(levels.1),
-            loudness_to_gain(levels.2),
-        );
-        let sec = |k: usize| second.get(k).copied().unwrap_or(0.0);
+        let mut target = [0f32; 2 + MAX_EXTRAS];
+        for (t, l) in target.iter_mut().zip(levels) {
+            *t = loudness_to_gain(*l);
+        }
+        let at = |j: usize, k: usize| match j {
+            0 => bass[k],
+            1 => band[k],
+            j => extras
+                .get(j - 2)
+                .and_then(|e| e.get(k))
+                .copied()
+                .unwrap_or(0.0),
+        };
         let mut out = vec![0f32; 2 * block];
         for i in 0..block {
             let a = (i as f32 + 1.0) / block as f32; // ramp: no zipper noise
-            let gb = self.g.0 + (target.0 - self.g.0) * a;
-            let gr = self.g.1 + (target.1 - self.g.1) * a;
-            let gs = self.g.2 + (target.2 - self.g.2) * a;
             for ch in 0..2 {
                 let k = 2 * i + ch;
-                out[k] = gb * bass[k] + gr * band[k] + gs * sec(k);
+                out[k] = (0..target.len())
+                    .map(|j| (self.g[j] + (target[j] - self.g[j]) * a) * at(j, k))
+                    .sum();
             }
         }
         mono::fold_output(&mut out);
         let next_peak = (2 * block..bass.len()).fold(0f32, |m, k| {
-            m.max((target.0 * bass[k] + target.1 * band[k] + target.2 * sec(k)).abs())
+            m.max(
+                (0..target.len())
+                    .map(|j| target[j] * at(j, k))
+                    .sum::<f32>()
+                    .abs(),
+            )
         });
         self.lim.apply(&mut out, next_peak);
         self.g = target;
         out
     }
+}
+
+/// `n` floats of each of `count` stems laid back to back in `arr` (extras of a
+/// multi-stem model; the Kotlin side passes them flat).
+fn read_extras(
+    env: &mut JNIEnv,
+    arr: &JFloatArray,
+    offset: usize,
+    n: usize,
+    stride: usize,
+    count: usize,
+) -> Result<Vec<Vec<f32>>> {
+    let len = env.get_array_length(arr)? as usize;
+    let mut out = Vec::new();
+    for e in 0..count.min(MAX_EXTRAS) {
+        let at = e * stride + offset;
+        if at + n > len {
+            break;
+        }
+        let mut v = vec![0f32; n];
+        env.get_float_array_region(arr, at as i32, &mut v)?;
+        out.push(v);
+    }
+    Ok(out)
+}
+
+/// A model file's Stem picker entry, from src/models.rs (the app names no stems itself):
+/// `name` is the file name without `_<samples>.tflite` ("bsrofo_sw_bass+vocals"). Returns
+/// [stem key, label, menu rank, the stems in order...].
+#[no_mangle]
+pub extern "system" fn Java_org_stemflow_app_Native_modelStem<'l>(
+    mut env: JNIEnv<'l>,
+    _: JClass<'l>,
+    name: JString<'l>,
+) -> jni::sys::jobjectArray {
+    let r = (|| -> Result<jni::sys::jobjectArray> {
+        let name: String = env.get_string(&name)?.into();
+        let m =
+            models::find_name(&name).ok_or_else(|| anyhow::anyhow!("not a model name: {name}"))?;
+        let key = m.stem_key();
+        let rank = models::STEMS
+            .iter()
+            .position(|&t| t == m.target)
+            .unwrap_or(0)
+            * 10
+            + m.extras.len();
+        let mut vals = vec![key.clone(), models::stem_key_label(&key), rank.to_string()];
+        vals.extend(
+            std::iter::once(m.target)
+                .chain(m.extras.iter().copied())
+                .map(String::from),
+        );
+        let arr = env.new_object_array(
+            vals.len() as i32,
+            "java/lang/String",
+            jni::objects::JObject::null(),
+        )?;
+        for (i, v) in vals.iter().enumerate() {
+            let s = env.new_string(v)?;
+            env.set_object_array_element(&arr, i as i32, s)?;
+        }
+        Ok(arr.into_raw())
+    })();
+    r.unwrap_or_else(|e| {
+        throw(&mut env, e);
+        std::ptr::null_mut()
+    })
 }
 
 fn throw(env: &mut JNIEnv, e: anyhow::Error) {
@@ -255,7 +340,7 @@ pub extern "system" fn Java_org_stemflow_app_Native_engineProcess<'l>(
     input: JFloatArray<'l>,
     bass: JFloatArray<'l>,
     band: JFloatArray<'l>,
-    second: JFloatArray<'l>,
+    extras: JFloatArray<'l>,
 ) -> jfloat {
     let r = (|| -> Result<f32> {
         let eng = unsafe { &mut *(h as *mut Engine) };
@@ -270,10 +355,11 @@ pub extern "system" fn Java_org_stemflow_app_Native_engineProcess<'l>(
         let dt = t.elapsed().as_secs_f32();
         env.set_float_array_region(&bass, 0, &st.bass)?;
         env.set_float_array_region(&band, 0, &st.band)?;
-        // a two-stem model's second stem (vocals); `second` is empty otherwise
-        if let Some(e) = st.extra.first() {
-            if env.get_array_length(&second)? as usize >= e.len() {
-                env.set_float_array_region(&second, 0, e)?;
+        // a multi-stem model's other stems, back to back (one hop each)
+        let room = env.get_array_length(&extras)? as usize;
+        for (i, e) in st.extra.iter().enumerate().take(MAX_EXTRAS) {
+            if room >= (i + 1) * e.len() {
+                env.set_float_array_region(&extras, (i * e.len()) as i32, e)?;
             }
         }
         Ok(dt)
@@ -287,7 +373,7 @@ pub extern "system" fn Java_org_stemflow_app_Native_engineProcess<'l>(
 #[no_mangle]
 pub extern "system" fn Java_org_stemflow_app_Native_mixerNew(_: JNIEnv, _: JClass) -> jlong {
     Box::into_raw(Box::new(Mixer {
-        g: (0.0, 0.0, 0.0),
+        g: [0.0; 2 + MAX_EXTRAS],
         lim: Limiter { g: 1.0 },
     })) as jlong
 }
@@ -302,13 +388,14 @@ pub extern "system" fn Java_org_stemflow_app_Native_mixerMix<'l>(
     h: jlong,
     bass: JFloatArray<'l>,
     band: JFloatArray<'l>,
-    second: JFloatArray<'l>,
+    extras: JFloatArray<'l>,
+    extra_count: jint,
     pos: jint,
     block: jint,
     ahead: jint,
     bass_level: jfloat,
     band_level: jfloat,
-    second_level: jfloat,
+    extra_levels: JFloatArray<'l>,
     out: JFloatArray<'l>,
 ) {
     let r = (|| -> Result<()> {
@@ -317,12 +404,21 @@ pub extern "system" fn Java_org_stemflow_app_Native_mixerMix<'l>(
         let (mut b, mut r) = (vec![0f32; n], vec![0f32; n]);
         env.get_float_array_region(&bass, 2 * pos, &mut b)?;
         env.get_float_array_region(&band, 2 * pos, &mut r)?;
-        let mut s2 = Vec::new();
-        if env.get_array_length(&second)? as usize >= 2 * pos as usize + n {
-            s2 = vec![0f32; n];
-            env.get_float_array_region(&second, 2 * pos, &mut s2)?;
-        }
-        let o = m.mix(&b, &r, &s2, block, (bass_level, band_level, second_level));
+        // the extras sit back to back in one array, each as long as `bass`
+        let stride = env.get_array_length(&bass)? as usize;
+        let ex = read_extras(
+            &mut env,
+            &extras,
+            2 * pos as usize,
+            n,
+            stride,
+            extra_count.max(0) as usize,
+        )?;
+        let mut levels = vec![bass_level, band_level];
+        let mut el = vec![0f32; env.get_array_length(&extra_levels)? as usize];
+        env.get_float_array_region(&extra_levels, 0, &mut el)?;
+        levels.extend(el.iter().take(ex.len()));
+        let o = m.mix(&b, &r, &ex, block, &levels);
         env.set_float_array_region(&out, 0, &o)?;
         Ok(())
     })();
@@ -398,19 +494,17 @@ pub extern "system" fn Java_org_stemflow_app_Native_looperPush<'l>(
     h: jlong,
     bass: JFloatArray<'l>,
     band: JFloatArray<'l>,
-    second: JFloatArray<'l>,
+    extras: JFloatArray<'l>,
+    extra_count: jint,
 ) {
     let r = (|| -> Result<()> {
         let n = env.get_array_length(&bass)? as usize;
         let (mut b, mut r) = (vec![0f32; n], vec![0f32; n]);
         env.get_float_array_region(&bass, 0, &mut b)?;
         env.get_float_array_region(&band, 0, &mut r)?;
-        let mut s2 = Vec::new();
-        if env.get_array_length(&second)? as usize >= n {
-            s2 = vec![0f32; n];
-            env.get_float_array_region(&second, 0, &mut s2)?;
-        }
-        looper(h).push(&b, &r, &s2);
+        let ex = read_extras(&mut env, &extras, 0, n, n, extra_count.max(0) as usize)?;
+        let refs: Vec<&[f32]> = ex.iter().map(|v| &v[..]).collect();
+        looper(h).push(&b, &r, &refs);
         Ok(())
     })();
     if let Err(e) = r {
@@ -456,26 +550,26 @@ pub extern "system" fn Java_org_stemflow_app_Native_looperRead<'l>(
     h: jlong,
     bass: JFloatArray<'l>,
     band: JFloatArray<'l>,
-    second: JFloatArray<'l>,
+    extras: JFloatArray<'l>,
     click: JFloatArray<'l>,
     n: jint,
     advance: jint,
 ) -> jlong {
     let r = (|| -> Result<i64> {
         let n = n as usize;
-        let (mut b, mut r, mut s2, mut c) = (
-            vec![0f32; 2 * n],
-            vec![0f32; 2 * n],
-            vec![0f32; 2 * n],
-            vec![0f32; n],
-        );
-        let Some(at) = looper(h).read(&mut b, &mut r, &mut s2, &mut c, n, advance as usize) else {
+        let (mut b, mut r, mut c) = (vec![0f32; 2 * n], vec![0f32; 2 * n], vec![0f32; n]);
+        let mut ex = vec![vec![0f32; 2 * n]; MAX_EXTRAS];
+        let Some(at) = looper(h).read(&mut b, &mut r, &mut ex, &mut c, n, advance as usize) else {
             return Ok(-1);
         };
         env.set_float_array_region(&bass, 0, &b)?;
         env.set_float_array_region(&band, 0, &r)?;
-        if env.get_array_length(&second)? as usize >= 2 * n {
-            env.set_float_array_region(&second, 0, &s2)?;
+        // the extras back to back, 2n each, as far as the array has room
+        let room = env.get_array_length(&extras)? as usize;
+        for (i, e) in ex.iter().enumerate() {
+            if room >= (i + 1) * 2 * n {
+                env.set_float_array_region(&extras, (i * 2 * n) as i32, e)?;
+            }
         }
         env.set_float_array_region(&click, 0, &c)?;
         Ok(at)

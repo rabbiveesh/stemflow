@@ -91,10 +91,14 @@ class MainActivity : Activity() {
     private lateinit var oneRows: View
     private lateinit var threeRows: View
     private lateinit var bassBar: SeekBar
-    private lateinit var vocalsBar: SeekBar
+    /** One slider per stem besides the target (rows hidden past the model's). */
+    private val extraBars = mutableListOf<SeekBar>()
+    private val extraValues = mutableListOf<TextView>()
+    private val extraNames = mutableListOf<TextView>()
+    private val extraRows = mutableListOf<View>()
     private lateinit var bandBar: SeekBar
     private lateinit var bassValue: TextView
-    private lateinit var vocalsValue: TextView
+    private lateinit var bassName: TextView
     private lateinit var bandValue: TextView
     private lateinit var modelPicker: Picker
     private var modelIds = listOf<String>()
@@ -359,14 +363,19 @@ class MainActivity : Activity() {
             margins(row(label("Boost", 13f, muted).apply { minWidth = dp(44) }, boost, boostValue, gap = 4), t = 10),
         )
         bassBar = slider(200) { p -> Control.setLevels(p / 100f, Control.band) }
-        vocalsBar = slider(100) { p -> Control.setSecond(p / 100f) }
+        for (i in 0 until Native.MAX_EXTRAS) {
+            extraBars += slider(100) { p -> Control.setExtra(i, p / 100f) }
+            extraValues += label("", 13f, muted).apply { minWidth = dp(58); gravity = Gravity.END }
+            extraNames += label("", 13f, muted).apply { minWidth = dp(54) }
+        }
         bandBar = slider(100) { p -> Control.setLevels(Control.bass, p / 100f) }
         bassValue = label("", 13f, muted).apply { minWidth = dp(58); gravity = Gravity.END }
-        vocalsValue = label("", 13f, muted).apply { minWidth = dp(58); gravity = Gravity.END }
         bandValue = label("", 13f, muted).apply { minWidth = dp(58); gravity = Gravity.END }
+        bassName = label("Bass", 13f, muted).apply { minWidth = dp(54) }
+        for (i in 0 until Native.MAX_EXTRAS) extraRows += margins(row(extraNames[i], extraBars[i], extraValues[i], gap = 4), t = 10)
         threeRows = column(
-            margins(row(label("Bass", 13f, muted).apply { minWidth = dp(54) }, bassBar, bassValue, gap = 4), t = 14),
-            margins(row(label("Vocals", 13f, muted).apply { minWidth = dp(54) }, vocalsBar, vocalsValue, gap = 4), t = 10),
+            margins(row(bassName, bassBar, bassValue, gap = 4), t = 14),
+            *extraRows.toTypedArray(),
             margins(row(label("Band", 13f, muted).apply { minWidth = dp(54) }, bandBar, bandValue, gap = 4), t = 10),
         )
         val mix = card(
@@ -518,21 +527,31 @@ class MainActivity : Activity() {
             else -> "Off · ${Shizu.state()}"
         }
         health.text = if (running) lines.drop(1).joinToString(" · ") else ""
-        val t = Control.target
+        val name = { x: String -> x.replace('_', ' ') }
+        val t = name(Control.first)
         val three = Control.three
-        val tc = if (three) "Bass" else t.replaceFirstChar { it.uppercase() }
+        val tc = t.replaceFirstChar { it.uppercase() }
         snaps["solo"]?.text = "$tc solo"
-        snaps["nobass"]?.text = if (three) "No bass" else "No $t"
+        snaps["nobass"]?.text = "No $t"
         snaps["novocals"]?.visibility = if (three) View.VISIBLE else View.GONE
+        if (three) snaps["novocals"]?.text = "No ${name(Control.extraStems[Control.removed])}"
+        bassName.text = tc
+        for (i in extraRows.indices) {
+            val e = Control.extraStems.getOrNull(i)
+            extraRows[i].visibility = if (e != null) View.VISIBLE else View.GONE
+            if (e != null) {
+                extraNames[i].text = name(e).replaceFirstChar { it.uppercase() }
+                if (!dragging) extraBars[i].progress = (Control.extras[i] * 100).roundToInt()
+                extraValues[i].text = "${(Control.extras[i] * 100).roundToInt()}%"
+            }
+        }
         oneRows.visibility = if (three) View.GONE else View.VISIBLE
         threeRows.visibility = if (three) View.VISIBLE else View.GONE
         if (!dragging) {
             bassBar.progress = (Control.bass * 100).roundToInt()
-            vocalsBar.progress = (Control.second * 100).roundToInt()
             bandBar.progress = (Control.band * 100).roundToInt()
         }
         bassValue.text = "${(Control.bass * 100).roundToInt()}%"
-        vocalsValue.text = "${(Control.second * 100).roundToInt()}%"
         bandValue.text = "${(Control.band * 100).roundToInt()}%"
         noLabel.text = "No $t"
         for ((name, b) in snaps) style(b, Control.isSnap(name), false)
@@ -544,7 +563,7 @@ class MainActivity : Activity() {
             shownStems = have
             stemChips.removeAllViews()
             for (stem in have) {
-                val b = button(Models.stemLabel(stem), chip = true, weight = 0f) { Control.setTarget(this, stem) }
+                val b = button(Models.stemLabel(this, stem), chip = true, weight = 0f) { Control.setTarget(this, stem) }
                 b.tag = stem
                 stemChips.addView(b)
                 if (stemChips.childCount > 1) (b.layoutParams as LayoutParams).leftMargin = dp(8)

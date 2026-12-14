@@ -29,8 +29,7 @@ use std::sync::{Arc, Mutex};
 /// Highest target level: 2.0 sounds twice as loud as the original (+10 dB).
 pub const MAX_BASS: f32 = 2.0;
 
-/// Stems a model can play besides its target (bass + vocals + lead + rhythm guitar: 3).
-pub const MAX_EXTRAS: usize = 3;
+pub use crate::stream::MAX_EXTRAS;
 
 /// Every gain the player mixes with: the target, the band, then each extra stem (0 for
 /// the ones the model doesn't have).
