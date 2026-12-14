@@ -196,10 +196,16 @@ class CaptureService : Service() {
         private var engine = 0L
         private var engineModel = ""
             set(v) { field = v; loadedModel = v }
+        /** The loaded model's stems besides its target (0..MAX_EXTRAS). */
+        private var extraCount = 0
     }
 
-    /** One hop of stems; `second` is all zeros for a one-stem model. */
-    private class Stems(val bass: FloatArray, val band: FloatArray, val second: FloatArray, val plain: Boolean = false)
+    /** One hop of stems: target, band, and a multi-stem model's `count` other stems back to
+     *  back in `extras` (each as long as `bass`). */
+    private class Stems(
+        val bass: FloatArray, val band: FloatArray, val extras: FloatArray = FloatArray(0), val count: Int = 0,
+        val plain: Boolean = false,
+    )
 
     private val chunks = LinkedBlockingQueue<FloatArray>() // 100 ms each, from the reader
     private val stems = LinkedBlockingQueue<Stems>()
@@ -220,7 +226,7 @@ class CaptureService : Service() {
             // The stem first: it brings in that target's own levels, which a snap or
             // level in the same command then overrides. ("karaoke" is the old name.)
             if (i.hasExtra("karaoke")) Control.setTarget(c, if (i.getBooleanExtra("karaoke", false)) "vocals" else "bass")
-            i.getStringExtra("stem")?.let { if (it in Models.STEMS) Control.setTarget(c, it) }
+            i.getStringExtra("stem")?.let { if (it in Models.stems(c)) Control.setTarget(c, it) }
             i.getStringExtra("snap")?.let { Control.snap(it) }
             // debugging: the player to this song position (ms), playing
             i.getStringExtra("seek")?.toLongOrNull()?.let { ms ->
@@ -353,6 +359,7 @@ class CaptureService : Service() {
             engine = Native.engineNew(m.file.path, Native.GPU_FP16, m.hop, m.lookahead, XFADE_S)
             engineModel = m.file.path
             delayFrames = Native.engineDelay(engine)
+            extraCount = (Native.engineStems(engine) - 1).coerceIn(0, Native.MAX_EXTRAS)
             Log.i(TAG, "model ready in %.1f s".format((System.nanoTime() - t) / 1e9))
             loading = false
             status = "Starting…"
@@ -565,7 +572,7 @@ class CaptureService : Service() {
                 silence(c.all { it > -1e-4f && it < 1e-4f }, processed)
                 markAnchor(processed + chunks.size * (RATE / 10))
                 val z = FloatArray(c.size)
-                stems.put(Stems(z, c, z, plain = true))
+                stems.put(Stems(z, c, plain = true))
                 status = "%s · capturing\nStems only when looping\ninput %.0f dBFS".format(model.label, levelDb)
                 continue
             }
@@ -615,20 +622,21 @@ class CaptureService : Service() {
                 markAnchor(processed + chunks.size * (RATE / 10) + delayFrames)
                 val bass = FloatArray(2 * hop)
                 val band = FloatArray(2 * hop)
-                val second = FloatArray(2 * hop)
+                val nExtra = extraCount
+                val extras = FloatArray(nExtra * 2 * hop)
                 if (quiet) {
                     // The source is paused: play silence and leave the GPU alone.
-                    stems.put(Stems(bass, band, second))
+                    stems.put(Stems(bass, band, extras, nExtra))
                     status = "${model.label} · paused"
                     continue
                 }
                 computeS = try {
-                    Native.engineProcess(engine, x, bass, band, second)
+                    Native.engineProcess(engine, x, bass, band, extras)
                 } catch (e: Throwable) {
                     return fail("Separator failed: ${e.message}")
                 }
                 if (computeS > hopS) late++
-                stems.put(Stems(bass, band, second))
+                stems.put(Stems(bass, band, extras, nExtra))
                 val latency = hopS + model.lookahead + computeS + chunks.size * 0.1f
                 status = "%s · %s\n%.2f s per %.1f s hop · ~%.1f s behind%s\ninput %.0f dBFS".format(
                     model.label, if (source == "helper") "helper" else "screen capture",
@@ -789,7 +797,10 @@ class CaptureService : Service() {
         val mixer = Native.mixerNew()
         var bass = FloatArray(0)
         var band = FloatArray(0)
-        var sec = FloatArray(0)
+        // a multi-stem model's other stems, `extN` of them back to back, each as long as `bass`
+        var ext = FloatArray(0)
+        var extN = 0
+        val noLevels = FloatArray(Native.MAX_EXTRAS)
         var pos = 0 // frames already played from the front of bass/band
         var played = 0L // live stem frames consumed since the start
         var written = 0L // frames written to the track
@@ -797,7 +808,7 @@ class CaptureService : Service() {
         // a loop block plus the limiter's lookahead, and its click
         val lb = FloatArray(4 * BLOCK)
         val lr = FloatArray(4 * BLOCK)
-        val ls = FloatArray(4 * BLOCK)
+        val ls = FloatArray(Native.MAX_EXTRAS * 4 * BLOCK) // each extra's 2 blocks, back to back
         val lc = FloatArray(2 * BLOCK)
         try {
             var looping = false // the last block came from the looper
@@ -821,7 +832,7 @@ class CaptureService : Service() {
                                 while (left > 0) {
                                     val n = minOf(left, RATE.toLong()).toInt()
                                     val z = FloatArray(2 * n)
-                                    Native.looperPush(lh, z, z, FloatArray(0))
+                                    Native.looperPush(lh, z, z, FloatArray(0), 0)
                                     left -= n
                                 }
                                 Native.looperMarkGap(lh, polledFrames - missing, polledFrames)
@@ -829,14 +840,25 @@ class CaptureService : Service() {
                             } else if (missing < 0) {
                                 Log.w(TAG, "looper is AHEAD of the stems by %d frames".format(-missing))
                             }
-                            Native.looperPush(lh, st.bass, st.band, st.second)
+                            Native.looperPush(lh, st.bass, st.band, st.extras, st.count)
                             if (st.plain) Native.looperMarkPlain(lh, st.bass.size / 2)
                             pushedFrames = Native.looperTotal(lh)
                         }
                         polledFrames += st.bass.size / 2
+                        val oldLen = bass.size
                         bass = bass.copyOfRange(2 * pos, bass.size) + st.bass
                         band = band.copyOfRange(2 * pos, band.size) + st.band
-                        sec = sec.copyOfRange(2 * pos, sec.size) + st.second
+                        // each extra: what's left of it (silence for one the last model
+                        // didn't have), then this hop's
+                        val newLen = bass.size
+                        val hopLen = st.bass.size
+                        val next = FloatArray(st.count * newLen)
+                        for (e in 0 until st.count) {
+                            if (e < extN) System.arraycopy(ext, e * oldLen + 2 * pos, next, e * newLen, oldLen - 2 * pos)
+                            System.arraycopy(st.extras, e * hopLen, next, e * newLen + newLen - hopLen, hopLen)
+                        }
+                        ext = next
+                        extN = st.count
                         pos = 0
                         avail = bass.size / 2
                     }
@@ -851,8 +873,8 @@ class CaptureService : Service() {
                     trackOffset = src - written
                     // what plays here hasn't been separated yet: play it as it is
                     val plain = Native.looperPlainNow(h)
-                    if (plain) Native.mixerMix(mixer, lb, lr, ls, 0, BLOCK, BLOCK, 0f, 1f, 0f, out)
-                    else Native.mixerMix(mixer, lb, lr, ls, 0, BLOCK, BLOCK, Control.bass, Control.band, Control.second, out)
+                    if (plain) Native.mixerMix(mixer, lb, lr, ls, Native.MAX_EXTRAS, 0, BLOCK, BLOCK, 0f, 1f, noLevels, out)
+                    else Native.mixerMix(mixer, lb, lr, ls, Native.MAX_EXTRAS, 0, BLOCK, BLOCK, Control.bass, Control.band, Control.extras, out)
                     for (i in 0 until BLOCK) {
                         val c = CLICK_LEVEL * lc[i]
                         out[2 * i] = (out[2 * i] + c).coerceIn(-1f, 1f)
@@ -865,8 +887,8 @@ class CaptureService : Service() {
                 } else {
                     if (avail < BLOCK) continue
                     val ahead = minOf(BLOCK, avail - BLOCK)
-                    if (Control.stemsOnLoop) Native.mixerMix(mixer, bass, band, sec, pos, BLOCK, ahead, 0f, 1f, 0f, out)
-                    else Native.mixerMix(mixer, bass, band, sec, pos, BLOCK, ahead, Control.bass, Control.band, Control.second, out)
+                    if (Control.stemsOnLoop) Native.mixerMix(mixer, bass, band, ext, extN, pos, BLOCK, ahead, 0f, 1f, noLevels, out)
+                    else Native.mixerMix(mixer, bass, band, ext, extN, pos, BLOCK, ahead, Control.bass, Control.band, Control.extras, out)
                     trackOffset = played - written
                     pos += BLOCK
                     played += BLOCK

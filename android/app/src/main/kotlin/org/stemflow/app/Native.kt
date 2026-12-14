@@ -20,24 +20,32 @@ object Native {
     @JvmStatic external fun engineFree(h: Long)
     @JvmStatic external fun engineHop(h: Long): Int
     @JvmStatic external fun engineDelay(h: Long): Int
-    /** One hop in; that hop's target, band and (for a two-stem model) second stem out. */
-    @JvmStatic external fun engineProcess(h: Long, input: FloatArray, bass: FloatArray, band: FloatArray, second: FloatArray): Float
-    /** Stems per run: 1, or 2 for bass + vocals. */
+    /** Stems a model can play besides its target (src/stream.rs MAX_EXTRAS). */
+    const val MAX_EXTRAS = 3
+    /** One hop in; that hop's target, band and a multi-stem model's other stems out
+     *  (`extras`: MAX_EXTRAS hops back to back). */
+    @JvmStatic external fun engineProcess(h: Long, input: FloatArray, bass: FloatArray, band: FloatArray, extras: FloatArray): Float
+    /** A model file's Stem picker entry from the core (src/models.rs): `name` without
+     *  `_<samples>.tflite`. [stem key, label, menu rank, the stems in order...]; throws
+     *  for a name that isn't a model's. */
+    @JvmStatic external fun modelStem(name: String): Array<String>
+    /** Stems per run: 1, or more for bass + vocals, ... */
     @JvmStatic external fun engineStems(h: Long): Int
     @JvmStatic external fun mixerNew(): Long
     @JvmStatic external fun mixerMix(
-        h: Long, bass: FloatArray, band: FloatArray, second: FloatArray, pos: Int, block: Int, ahead: Int,
-        bassLevel: Float, bandLevel: Float, secondLevel: Float, out: FloatArray,
+        h: Long, bass: FloatArray, band: FloatArray, extras: FloatArray, extraCount: Int, pos: Int, block: Int, ahead: Int,
+        bassLevel: Float, bandLevel: Float, extraLevels: FloatArray, out: FloatArray,
     )
 
     // Looping (src/looper.rs): the last minutes of stems, bars found by Beat This!.
     @JvmStatic external fun looperNew(model: String, threads: Int): Long
     @JvmStatic external fun looperFree(h: Long)
-    @JvmStatic external fun looperPush(h: Long, bass: FloatArray, band: FloatArray, second: FloatArray)
+    /** `extras`: `extraCount` stems back to back, each as long as `bass`. */
+    @JvmStatic external fun looperPush(h: Long, bass: FloatArray, band: FloatArray, extras: FloatArray, extraCount: Int)
     /** Blocks for the analysis; throws if no beat was found. */
     @JvmStatic external fun looperFind(h: Long, press: Long, bars: Int, meter: Int, feel: Float, bpm: Float = 0f)
     @JvmStatic external fun looperRead(
-        h: Long, bass: FloatArray, band: FloatArray, second: FloatArray, click: FloatArray, n: Int, advance: Int,
+        h: Long, bass: FloatArray, band: FloatArray, extras: FloatArray, click: FloatArray, n: Int, advance: Int,
     ): Long
     /** op: 0 back to live (on from the loop), 8 straight to live, 1 play, 2 shift a beats, 3 ends = beats a..b, 4 a bars, 5 beat a is bar 1,
      *  6 click a != 0, 7 re-decode with meter a and feel f */

@@ -13,7 +13,7 @@ use coreaudio as backend;
 #[cfg(target_os = "linux")]
 use pulse as backend;
 
-use crate::control::Control;
+use crate::control::{Control, Gains, MAX_EXTRAS};
 use crate::model::{Separator, SAMPLE_RATE};
 use crate::stream::{Stems, Streamer};
 use anyhow::Result;
@@ -125,7 +125,7 @@ pub fn live(
     grab: &str,
     output: Option<String>,
     slack: f32,
-    load: impl Fn(&str) -> Result<(Live, &'static str, Option<&'static str>)>,
+    load: impl Fn(&str) -> Result<(Live, &'static str, Vec<&'static str>)>,
 ) -> Result<()> {
     let mut st = Some(st);
     let Io {
@@ -178,22 +178,22 @@ pub fn live(
     let refill = hop + (slack * SAMPLE_RATE as f32) as usize;
     let player = std::thread::spawn(move || -> Result<()> {
         use mpsc::{RecvTimeoutError, TryRecvError};
-        // bass, band and a second stem (all zero for one-stem models)
-        let (mut bass, mut band, mut sec) =
-            (Vec::<f32>::new(), Vec::<f32>::new(), Vec::<f32>::new());
+        // bass, band and the extra stems (all zero past the model's)
+        let (mut bass, mut band) = (Vec::<f32>::new(), Vec::<f32>::new());
+        let mut ext: Vec<Vec<f32>> = vec![Vec::new(); MAX_EXTRAS];
         let mut pos = 0; // frames already played from the front of the buffers
         let mut buffering = true;
-        let mut g = pctl.gains3();
+        let mut g = pctl.all_gains();
         let mut out = vec![0f32; 2 * block];
         let mut lim = Limiter::new();
         let mut played = 0i64; // stem frames played: input frame (played - delay)
                                // a loop block plus the limiter's lookahead, and its click
-        let (mut lb, mut lr, mut ls, mut lc) = (
-            vec![0f32; 4 * block],
+        let (mut lb, mut lr, mut lc) = (
             vec![0f32; 4 * block],
             vec![0f32; 4 * block],
             vec![0f32; 2 * block],
         );
+        let mut ls: Vec<Vec<f32>> = vec![vec![0f32; 4 * block]; MAX_EXTRAS];
         let mut looping = false; // the last block came from the looper
         if let Some(d) = &pdeck {
             d.set_lag(DEVICE_LAG as i64);
@@ -222,29 +222,31 @@ pub fn live(
                 if let Some((st, plain)) = next {
                     // every live block goes into the loop buffer, played or not
                     if let Some(d) = &pdeck {
-                        d.looper.push(
-                            &st.bass,
-                            &st.band,
-                            st.extra.first().map_or(&[][..], |v| &v[..]),
-                        );
+                        let ex: Vec<&[f32]> = st.extra.iter().map(|v| &v[..]).collect();
+                        d.looper.push(&st.bass, &st.band, &ex);
                         if plain {
                             d.looper.mark_plain(st.band.len() / 2);
                         }
                     }
                     bass.drain(..2 * pos);
                     band.drain(..2 * pos);
-                    sec.drain(..2 * pos);
+                    for e in ext.iter_mut() {
+                        e.drain(..2 * pos);
+                    }
                     pos = 0;
-                    match st.extra.into_iter().next() {
-                        Some(v) => sec.extend(v),
-                        None => sec.resize(sec.len() + st.bass.len(), 0.0),
+                    let mut more = st.extra.into_iter();
+                    for e in ext.iter_mut() {
+                        match more.next() {
+                            Some(v) => e.extend(v),
+                            None => e.resize(e.len() + st.bass.len(), 0.0),
+                        }
                     }
                     bass.extend(st.bass);
                     band.extend(st.band);
                 }
             }
             let avail = bass.len() / 2 - pos;
-            let mut target = pctl.gains3();
+            let mut target = pctl.all_gains();
             let src = pdeck.as_ref().and_then(|d| {
                 d.looper
                     .read(&mut lb, &mut lr, &mut ls, &mut lc, 2 * block, block)
@@ -254,14 +256,15 @@ pub fn live(
             // from the band's place.
             if let Some(d) = &pdeck {
                 if (looping && d.looper.plain_now()) || (!looping && d.stems_only()) {
-                    target = (0.0, 1.0, 0.0);
+                    target = Gains::PLAIN;
                 }
             }
             if let (Some(at), Some(d)) = (src, &pdeck) {
                 // A loop (or the music playing on after one): from the buffer, at
                 // the same levels. Live blocks are used up at the same pace.
-                mix_block([&lb, &lr, &ls], 0, block, g, target, &mut out);
-                lim.apply(&mut out, mix_peak([&lb, &lr, &ls], block, block, target));
+                let src = stems_of(&lb, &lr, &ls);
+                mix_block(&src, 0, block, &g, &target, &mut out);
+                lim.apply(&mut out, mix_peak(&src, block, block, &target));
                 for (i, c) in lc[..block].iter().enumerate() {
                     for ch in 0..2 {
                         out[2 * i + ch] = (out[2 * i + ch] + CLICK_LEVEL * c).clamp(-1.0, 1.0);
@@ -284,11 +287,12 @@ pub fn live(
                     buffering = true;
                     continue;
                 }
-                mix_block([&bass, &band, &sec], pos, block, g, target, &mut out);
+                let src = stems_of(&bass, &band, &ext);
+                mix_block(&src, pos, block, &g, &target, &mut out);
                 // Look one block ahead (it's already buffered) so the limiter is down
                 // before a peak arrives rather than clipping it.
                 let ahead = (avail - block).min(block);
-                let next = mix_peak([&bass, &band, &sec], pos + block, ahead, target);
+                let next = mix_peak(&src, pos + block, ahead, &target);
                 lim.apply(&mut out, next);
                 if let Some(tr) = pbeats.as_ref().filter(|_| pctl.click()) {
                     let d = pdelay.load(Ordering::Relaxed) as i64;
@@ -322,8 +326,8 @@ pub fn live(
             eprintln!("stemflow: switching to {id}");
             drop(st.take()); // free the GPU before loading the next one
             st = Some(match load(&id) {
-                Ok((s, target, second)) => {
-                    ctl.switched(&id, target, second);
+                Ok((s, target, extras)) => {
+                    ctl.switched(&id, target, &extras);
                     delay.store(s.delay(), Ordering::Relaxed);
                     s
                 }
@@ -479,30 +483,50 @@ const DEVICE_LAG: usize = 5 * BLOCK;
 
 /// `n` frames of the mix from `pos`, the gains ramping from `g0` to `g1` (no zipper
 /// noise when they change).
-fn mix_block(
-    s: [&[f32]; 3],
-    pos: usize,
-    n: usize,
-    g0: (f32, f32, f32),
-    g1: (f32, f32, f32),
-    out: &mut [f32],
-) {
+/// The stems in `Gains` order: target, band, then each extra.
+fn stems_of<'a>(bass: &'a [f32], band: &'a [f32], ext: &'a [Vec<f32>]) -> Vec<&'a [f32]> {
+    let mut v = vec![bass, band];
+    v.extend(ext.iter().map(|e| &e[..]));
+    v
+}
+
+fn gain_list(g: &Gains) -> [f32; 2 + MAX_EXTRAS] {
+    let mut v = [0.0; 2 + MAX_EXTRAS];
+    v[0] = g.target;
+    v[1] = g.band;
+    v[2..].copy_from_slice(&g.extras);
+    v
+}
+
+/// `n` frames of the stems (`stems_of` order) from `pos`, gains ramping from `g0` to
+/// `g1` across the block.
+fn mix_block(s: &[&[f32]], pos: usize, n: usize, g0: &Gains, g1: &Gains, out: &mut [f32]) {
+    let (a0, a1) = (gain_list(g0), gain_list(g1));
     for i in 0..n {
         let a = (i as f32 + 1.0) / n as f32;
-        let gb = g0.0 + (g1.0 - g0.0) * a;
-        let gr = g0.1 + (g1.1 - g0.1) * a;
-        let gs = g0.2 + (g1.2 - g0.2) * a;
         for ch in 0..2 {
             let k = 2 * (pos + i) + ch;
-            out[2 * i + ch] = gb * s[0][k] + gr * s[1][k] + gs * s[2][k];
+            out[2 * i + ch] = s
+                .iter()
+                .enumerate()
+                .filter(|(j, x)| (a0[*j] != 0.0 || a1[*j] != 0.0) && x.len() > k)
+                .map(|(j, x)| (a0[j] + (a1[j] - a0[j]) * a) * x[k])
+                .sum();
         }
     }
 }
 
-/// Peak of the mix (bass, band, second stem at `gains`) over `n` frames from `start`.
-fn mix_peak(s: [&[f32]; 3], start: usize, n: usize, gains: (f32, f32, f32)) -> f32 {
+/// Peak of the mix (the stems at `gains`) over `n` frames from `start`.
+fn mix_peak(s: &[&[f32]], start: usize, n: usize, gains: &Gains) -> f32 {
+    let g = gain_list(gains);
     (2 * start..2 * (start + n)).fold(0f32, |m, k| {
-        m.max((gains.0 * s[0][k] + gains.1 * s[1][k] + gains.2 * s[2][k]).abs())
+        let v: f32 = s
+            .iter()
+            .enumerate()
+            .filter(|(j, x)| g[*j] != 0.0 && x.len() > k)
+            .map(|(j, x)| g[j] * x[k])
+            .sum();
+        m.max(v.abs())
     })
 }
 

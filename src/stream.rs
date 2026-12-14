@@ -18,6 +18,9 @@ use anyhow::Result;
 /// Below this (-80 dBFS) the input counts as silence and the model isn't run.
 const SILENCE: f32 = 1e-4;
 
+/// Stems a model can play besides its target (bass + vocals + lead + rhythm guitar: 3).
+pub const MAX_EXTRAS: usize = 3;
+
 /// One hop of output, unmixed: the bass and everything else ("band" = mix - bass),
 /// each interleaved stereo. Levels are applied at playback, so a level change is
 /// heard right away instead of after the model's lookahead and buffers.
@@ -31,17 +34,18 @@ pub struct Stems {
 }
 
 impl Stems {
-    /// `extra_gain` applies to every extra stem.
-    pub fn mix(&self, bass_gain: f32, band_gain: f32, extra_gain: f32) -> Vec<f32> {
+    /// `extra_gains[i]` applies to extra stem `i` (missing ones: 0).
+    pub fn mix(&self, bass_gain: f32, band_gain: f32, extra_gains: &[f32]) -> Vec<f32> {
         let mut out: Vec<f32> = self
             .bass
             .iter()
             .zip(&self.band)
             .map(|(b, r)| bass_gain * b + band_gain * r)
             .collect();
-        for e in &self.extra {
+        for (i, e) in self.extra.iter().enumerate() {
+            let g = extra_gains.get(i).copied().unwrap_or(0.0);
             for (o, v) in out.iter_mut().zip(e) {
-                *o += extra_gain * v;
+                *o += g * v;
             }
         }
         out

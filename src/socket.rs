@@ -6,6 +6,7 @@
 //! ```text
 //! state                      -> {"ok":true,"balance":-1,...}
 //! set balance -0.5           (also bass, band, second_level, model, click, meter, feel)
+//! set stem_level 2 0.5       stem 2 of the state's `stems` (0 = the target) at 50%
 //! nudge 0.1
 //! snap solo|full|nobass|novocals
 //! loop 4                     loop the last 4 bars (or resize the loop playing)
@@ -157,6 +158,16 @@ fn request(line: &str, ctl: &Control, info: &Info) -> Result<()> {
             "bass" => ctl.set_levels(num(b)?, ctl.levels().1),
             "band" => ctl.set_levels(ctl.levels().0, num(b)?),
             "second_level" => ctl.set_second_level(num(b)?),
+            // `set stem_level <i> <v>`: stem i of `stems` (0 = the target)
+            "stem_level" => {
+                let mut w = b.context("which stem?")?.split_whitespace();
+                let i: usize = w
+                    .next()
+                    .context("which stem?")?
+                    .parse()
+                    .context("stem index")?;
+                ctl.set_stem_level(i, num(w.next())?)
+            }
             "model" => {
                 let id = b.context("which model?")?;
                 let m = crate::models::find(&info.models, id)
@@ -209,7 +220,11 @@ fn state(ctl: &Control, info: &Info, err: Option<&str>) -> String {
     let (bass, band) = ctl.levels();
     let models: Vec<String> = crate::models::scan(&info.models)
         .into_iter()
-        .map(|m| format!("[{},{}]", js(&m.id), js(&m.label)))
+        .map(|m| {
+            let k = m.stem_key();
+            let kl = crate::models::stem_key_label(&k);
+            format!("[{},{},{},{}]", js(&m.id), js(&m.label), js(&k), js(&kl))
+        })
         .collect();
     let mut f = vec![
         format!("\"ok\":{}", err.is_none()),
@@ -218,6 +233,22 @@ fn state(ctl: &Control, info: &Info, err: Option<&str>) -> String {
         format!("\"band\":{band}"),
         format!("\"second\":{}", js(ctl.second().unwrap_or(""))),
         format!("\"second_level\":{}", ctl.second_level()),
+        format!(
+            "\"stems\":[{}]",
+            ctl.stems()
+                .iter()
+                .map(|s| format!("[{},{}]", js(s), js(&crate::models::stem_key_label(s))))
+                .collect::<Vec<_>>()
+                .join(",")
+        ),
+        format!(
+            "\"stem_levels\":[{}]",
+            ctl.stem_levels()
+                .iter()
+                .map(|v| v.to_string())
+                .collect::<Vec<_>>()
+                .join(",")
+        ),
         format!("\"description\":{}", js(&ctl.describe())),
         format!("\"target\":{}", js(ctl.target())),
         format!("\"model\":{}", js(&ctl.model())),
