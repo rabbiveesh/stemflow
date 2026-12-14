@@ -61,7 +61,7 @@ removes the sink, which puts Spotify back on your normal output.
 | `--window S` | `3` | BS-RoFormer context; longer needs more GPU memory, not more latency |
 | `--output SINK` | default sink | where the bass plays |
 | `--stereo-in` | off | `file`: feed the model real stereo instead of a mono fold; live: start new models on stereo input (see below) |
-| `--target STEM` | `bass` | the stem solo / full / remove act on: `vocals` (karaoke), `other`, `piano`, `guitar`, `drums` (`bsrofo` or `demucs`, and that stem's model file) |
+| `--target STEM` | `bass` | the stem solo / full / remove act on: `vocals` (karaoke), `other`, `piano`, `guitar`, `lead_guitar`, `rhythm_guitar`, `drums` (`bsrofo` or `demucs`, and that stem's model file) |
 
 Latency is roughly lookahead + hop + 0.3 s of buffer, so about 2.8 s by default.
 Level changes are applied as audio leaves for the speakers, so they're heard within
@@ -85,6 +85,26 @@ The same goes for SW's other heads: `other` (what's left without bass, drums, vo
 piano and guitar, which in a jazz combo is the horns), `piano`, `guitar` and `drums`.
 A model file's suffix names its stem (`bsrofo_sw_other.onnx`), and the menu's Stem
 picker lists the stems there is a model for.
+
+### Lead and rhythm guitar
+
+`lead_guitar` and `rhythm_guitar` split the guitar: a fine-tune of SW (trained on bandstand
+takes of a lead guitar over a rhythm guitar through many amp and effect rigs,
+`out/scripts/pianolr_train.py`) whose lead head finds the lead and whose whole-guitar head minus
+the lead is the rhythm. It retrained SW's last 4 layers, so its export branches after SW's
+shared layers; its stems can share a pass with SW's own (`bass,lead_guitar`). Export from the
+checkpoint (lead and rhythm as one two-stem model, each with its own level in the menu, or one
+at a time):
+
+```bash
+(cd tools && .venv/bin/python -I export_bsrofo.py ../models/ext/bsrofo ../models lead_guitar,rhythm_guitar --finetune <heads_best.pt>)
+(cd tools && .venv/bin/python -I export_bsrofo.py ../models/ext/bsrofo ../models lead_guitar --finetune <heads_best.pt>)
+./target/release/stemflow verify --sep bsrofo --device cuda --target lead_guitar
+(cd tools && .venv/bin/python -I export_bsrofo_coreml.py ../models/ext/bsrofo ../models lead_guitar,rhythm_guitar 3 --finetune <heads_best.pt>)
+```
+
+On an M5 the Core ML package takes 0.24 s per 1 s hop (p99 0.25 s), within 56 dB of the CPU
+output; the two-stem package costs the same as one stem.
 
 ### Beat click
 
