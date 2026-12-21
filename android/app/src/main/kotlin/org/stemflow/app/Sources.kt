@@ -30,9 +30,12 @@ object Sources {
 
     private fun prefs(c: Context) = c.getSharedPreferences("models", Context.MODE_PRIVATE)
 
+    /** The chosen player's package as saved (cheap: no package query), or null for everything. */
+    fun picked(c: Context): String? = prefs(c).getString("source", null)
+
     /** The chosen player, or null for everything (also when the choice was uninstalled). */
     fun current(c: Context): App? {
-        val pkg = prefs(c).getString("source", null) ?: return null
+        val pkg = picked(c) ?: return null
         return apps(c).firstOrNull { it.pkg == pkg }
     }
 
