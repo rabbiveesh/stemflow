@@ -240,7 +240,7 @@ class MainActivity : Activity() {
             AlertDialog.Builder(this@MainActivity)
                 .setTitle(title)
                 .setSingleChoiceItems(list.toTypedArray(), selected()) { d, w ->
-                    d.dismiss(); onPick(w); refresh()
+                    d.dismiss(); onPick(w); update(); refresh()
                 }
                 .show()
         }
@@ -381,9 +381,11 @@ class MainActivity : Activity() {
             Models.choices(this).getOrNull(pos)?.let { if (it.id != Models.current(this)?.id) Models.select(this, it) }
         }
         sourcePicker = Picker("Isolate from", { listOf("Whatever is playing") + sourceLabels },
-            { sourcePkgs.indexOf(Sources.current(this)?.pkg).coerceAtLeast(0) }, plain = true) { pos ->
+            // An uninstalled pick isn't in the list: "Whatever is playing", as Sources.current.
+            { sourcePkgs.indexOf(Sources.picked(this)).coerceAtLeast(0) }, plain = true) { pos ->
+            // While on, the capture helper follows the pick (CaptureService.readHelper).
             val pkg = sourcePkgs.getOrNull(pos)
-            if (pkg != Sources.current(this)?.pkg) Sources.select(this, Sources.apps(this).firstOrNull { it.pkg == pkg })
+            if (pkg != Sources.picked(this)) Sources.select(this, Sources.apps(this).firstOrNull { it.pkg == pkg })
         }
         fun divider() = View(this).apply { setBackgroundColor(raised); layoutParams = lp(LayoutParams.MATCH_PARENT, dp(1)) }
         val pickers = column(
@@ -552,7 +554,7 @@ class MainActivity : Activity() {
             if (have.isEmpty()) stemChips.addView(label("No model on the phone", 14f, muted))
         }
         for (i in 0 until stemChips.childCount) (stemChips.getChildAt(i) as? Button)?.let { style(it, it.tag == t, true) }
-        modelPicker.update() // the source picker updates on resume and when picked
+        modelPicker.update() // the source picker updates on resume and when picked (its list is slow)
         panel.render(Loops.panel(this))
         refreshNowPlaying()
     }

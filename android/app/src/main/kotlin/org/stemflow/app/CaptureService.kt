@@ -242,7 +242,6 @@ class CaptureService : Service() {
                 Control.setLevels(i.getFloatExtra("bass", Control.bass), i.getFloatExtra("band", Control.band))
             }
             i.getStringExtra("model")?.let { id -> Models.all(c).firstOrNull { it.id == id }?.let { Models.select(c, it) } }
-            // A package name, or "" for whatever is playing; used at the next start.
             if (i.hasExtra("meter")) Loops.send(c, "loop meter ${i.getIntExtra("meter", 0).coerceIn(0, 12)}")
             if (i.hasExtra("feel")) Loops.send(c, "loop feel ${i.getFloatExtra("feel", 1f)}")
             i.getStringExtra("beatmodel")?.let { Models.selectBeatModel(c, it) } // next start
@@ -254,6 +253,7 @@ class CaptureService : Service() {
             // debugging: save the loop as a bookmark
             i.getStringExtra("save")?.let { name -> Loops.send(c, "loop save $name") }
             Control.saveBeats(c)
+            // A package name, or "" for whatever is playing; the helper follows it at once.
             i.getStringExtra("source")?.let { pkg -> Sources.select(c, Sources.apps(c).firstOrNull { it.pkg == pkg }) }
             if (i.getBooleanExtra("stop", false)) stopSelf()
             Control.save(c)
@@ -687,51 +687,82 @@ class CaptureService : Service() {
         try {
             ServerSocket(HELPER_PORT, 1, InetAddress.getLoopbackAddress()).use { server ->
                 serverSocket = server
-                // Shizuku may not be running yet (it needs starting again after every
-                // reboot): wait for it, and start the helper as soon as it's there.
-                // Before, a switch-on without Shizuku waited for good (2026-12-01).
-                var started = false
                 server.soTimeout = 1000
-                var conn: Socket? = null
-                while (running && conn == null) {
-                    if (!started && Shizu.granted()) {
-                        started = true
-                        status = "Starting the capture helper…"
-                        // The chosen player, or all media playback except our own output.
-                        val app = Sources.current(this)
-                        Log.i(TAG, "capturing ${app?.pkg ?: "all media"}")
-                        Shizu.start(
-                            this, HELPER_PORT,
-                            if (app != null) intArrayOf(app.uid) else IntArray(0), intArrayOf(Process.myUid()),
-                        )
-                        Log.i(TAG, "${status.lineSequence().first()} (port $HELPER_PORT)")
-                    } else if (!started) {
-                        val s = "Waiting for the capture helper\n${Shizu.state()}"
-                        if (s != status) {
-                            status = s
-                            Log.i(TAG, "${s.replace('\n', ':')} (port $HELPER_PORT)")
+                // One helper per pick: picking another player while on ("From") ends
+                // this helper and starts one for the new pick. Before, the pick waited
+                // for the next switch-on while the deck already followed the new
+                // player's session (2026-12-21).
+                while (running) {
+                    val (picked, conn) = connectHelper(server) ?: return
+                    conn.use { sock ->
+                        Log.i(TAG, "helper connected")
+                        status = "Buffering…"
+                        val input = DataInputStream(sock.getInputStream())
+                        val bytes = ByteArray(RATE / 10 * 4) // 100 ms of s16le stereo
+                        val x = FloatArray(bytes.size / 2)
+                        while (running && Sources.picked(this) == picked) {
+                            input.readFully(bytes)
+                            val sb = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
+                            for (i in x.indices) x[i] = sb.get(i) / 32768f
+                            hopper.push(x, x.size)
                         }
-                    }
-                    conn = try { server.accept() } catch (_: SocketTimeoutException) { null }
-                }
-                (conn ?: return).use { sock ->
-                    Log.i(TAG, "helper connected")
-                    status = "Buffering…"
-                    val input = DataInputStream(sock.getInputStream())
-                    val bytes = ByteArray(RATE / 10 * 4) // 100 ms of s16le stereo
-                    val x = FloatArray(bytes.size / 2)
-                    while (running) {
-                        input.readFully(bytes)
-                        val sb = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
-                        for (i in x.indices) x[i] = sb.get(i) / 32768f
-                        hopper.push(x, x.size)
-                    }
+                    } // closing the socket ends the helper
+                    if (!running) return
+                    Log.i(TAG, "source: ${picked ?: "all media"} -> ${Sources.picked(this) ?: "all media"}: restarting the capture helper")
+                    Shizu.stop()
+                    cut("source changed")
                 }
             }
         } catch (e: IOException) {
             Log.i(TAG, "helper stream ended: $e")
         }
         if (running) fail("Capture helper disconnected")
+    }
+
+    /**
+     * Start the helper for the player picked now and wait for it to connect: the pick
+     * as saved (what readHelper watches for a change) and the connection, or null once
+     * switched off. Shizuku may not be running yet (it needs starting again after
+     * every reboot): wait for it, and start the helper as soon as it's there. Before,
+     * a switch-on without Shizuku waited for good (2026-12-01). A helper that doesn't
+     * connect within 10 s is started again.
+     */
+    private fun connectHelper(server: ServerSocket): Pair<String?, Socket>? {
+        var picked: String? = null
+        var started = false
+        var startedAt = 0L
+        while (running) {
+            if (started && SystemClock.elapsedRealtime() - startedAt > 10_000) {
+                // Not there yet: a helper that never came up (Shizuku handed us the
+                // last one as it exited, say). Start it again.
+                Log.w(TAG, "the capture helper didn't connect in 10 s: starting it again")
+                Shizu.stop()
+                started = false
+            }
+            if (!started && Shizu.granted()) {
+                started = true
+                startedAt = SystemClock.elapsedRealtime()
+                status = "Starting the capture helper…"
+                // The chosen player, or all media playback except our own output.
+                picked = Sources.picked(this)
+                val app = Sources.current(this)
+                Log.i(TAG, "capturing ${app?.pkg ?: "all media"}")
+                Shizu.start(
+                    this, HELPER_PORT,
+                    if (app != null) intArrayOf(app.uid) else IntArray(0), intArrayOf(Process.myUid()),
+                )
+                Log.i(TAG, "${status.lineSequence().first()} (port $HELPER_PORT)")
+            } else if (!started) {
+                val s = "Waiting for the capture helper\n${Shizu.state()}"
+                if (s != status) {
+                    status = s
+                    Log.i(TAG, "${s.replace('\n', ':')} (port $HELPER_PORT)")
+                }
+            }
+            val conn = try { server.accept() } catch (_: SocketTimeoutException) { null }
+            if (conn != null) return picked to conn
+        }
+        return null
     }
 
     private fun readProjection() {
