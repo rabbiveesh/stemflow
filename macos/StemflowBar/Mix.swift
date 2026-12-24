@@ -251,6 +251,7 @@ final class StripView: NSStackView {
         for v in [dot, bar, mute, solo] as [NSView] { addArrangedSubview(v) }
         for b in [mute, solo] {
             b.font = .systemFont(ofSize: 11, weight: .bold)
+            b.pad = 3
             b.widthAnchor.constraint(equalToConstant: 24).isActive = true
             b.heightAnchor.constraint(equalToConstant: 24).isActive = true
         }
