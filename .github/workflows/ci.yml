@@ -107,6 +107,16 @@ jobs:
       - run: cargo test --release
       - name: Menu bar app compiles
         run: swiftc -typecheck macos/StemflowBar/*.swift
+      # The mixer and the loop window drawn from tools/ui-demo.json, to look at.
+      - name: Draw the menu bar app
+        run: |
+          mkdir -p ui
+          swiftc -o ui/Stemflow macos/StemflowBar/*.swift
+          ui/Stemflow --snapshot ui tools/ui-demo.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mac-ui
+          path: ui/*.png
       - uses: astral-sh/setup-uv@v10.3.3
       - name: Cache exported model + demucs weights
         id: model-cache

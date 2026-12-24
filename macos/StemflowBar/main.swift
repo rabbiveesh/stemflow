@@ -12,7 +12,6 @@
 import AppKit
 import Carbon
 
-let maxBass = 2.0 // the daemon's limit: twice as loud as the original
 let step = 0.1 // hotkey step on the -1..1 line (scrolling moves half of it)
 
 // MARK: - Paths and files shared with stemflow
@@ -150,19 +149,6 @@ func requestAny(_ line: String) -> Any? {
     return try? JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed])
 }
 
-// MARK: - Stems
-
-/// Stems a model can play besides its target (src/control.rs MAX_EXTRAS).
-let maxExtras = 3
-
-/// The Stem picker entry a model is filed under: the daemon sends each model as
-/// [id, label, stem key, stem label] (src/models.rs names the stems; an older daemon sends
-/// only [id, label], and everything is a bass model).
-func stemOf(_ m: [String]) -> String { m.count > 2 ? m[2] : "bass" }
-func stemLabelOf(_ m: [String]) -> String { m.count > 3 ? m[3] : "Bass" }
-
-func cap(_ s: String) -> String { s.prefix(1).uppercased() + s.dropFirst() }
-
 // MARK: - The icon: GNOME's clef, recoloured, with the leaf and drops on top
 
 let clefImage = Bundle.main.url(forResource: "stemflow-clef-symbolic", withExtension: "svg")
@@ -196,24 +182,23 @@ func statusIcon(tint: NSColor?, alpha: CGFloat = 1) -> NSImage {
     return img
 }
 
-// MARK: - Menu rows
+// MARK: - Controls
 
-/// [label  ───○───  value], live while dragging.
+/// [label  ───○───  value], live while dragging (the loop window's speed and pitch).
 final class SliderRow: NSView {
-    let label = NSTextField(labelWithString: "")
-    let value = NSTextField(labelWithString: "")
+    let label = lineLabel(font: .systemFont(ofSize: 12), color: Plum.ink)
+    let value = lineLabel(font: .monospacedDigitSystemFont(ofSize: 12, weight: .regular), color: Plum.ink)
     let slider = NSSlider(value: 0, minValue: 0, maxValue: 1, target: nil, action: nil)
     var onChange: (Double) -> Void = { _ in }
     var dragging = false
 
-    init(_ text: String, inset: CGFloat = 14, onChange: @escaping (Double) -> Void) {
+    init(onChange: @escaping (Double) -> Void) {
         super.init(frame: NSRect(x: 0, y: 0, width: 300, height: 26))
         translatesAutoresizingMaskIntoConstraints = false
         heightAnchor.constraint(equalToConstant: 26).isActive = true
         self.onChange = onChange
-        label.stringValue = text
-        for l in [label, value] { l.font = .menuFont(ofSize: 0); l.textColor = .labelColor }
         value.alignment = .right
+        slider.trackFillColor = Plum.green
         slider.isContinuous = true
         slider.target = self
         slider.action = #selector(moved)
@@ -222,11 +207,11 @@ final class SliderRow: NSView {
         row.translatesAutoresizingMaskIntoConstraints = false
         addSubview(row)
         NSLayoutConstraint.activate([
-            row.leadingAnchor.constraint(equalTo: leadingAnchor, constant: inset),
-            row.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -inset),
+            row.leadingAnchor.constraint(equalTo: leadingAnchor),
+            row.trailingAnchor.constraint(equalTo: trailingAnchor),
             row.centerYAnchor.constraint(equalTo: centerYAnchor),
-            label.widthAnchor.constraint(equalToConstant: 52),
-            value.widthAnchor.constraint(equalToConstant: 58),
+            label.widthAnchor.constraint(equalToConstant: 46),
+            value.widthAnchor.constraint(equalToConstant: 46),
         ])
     }
     required init?(coder: NSCoder) { fatalError() }
@@ -244,35 +229,7 @@ final class SliderRow: NSView {
     }
 }
 
-/// The snap buttons: Bass solo · Full mix · No bass · No vocals.
-final class SnapRow: NSView {
-    var buttons: [String: NSButton] = [:]
-    init(onSnap: @escaping (String) -> Void) {
-        super.init(frame: NSRect(x: 0, y: 0, width: 300, height: 30))
-        translatesAutoresizingMaskIntoConstraints = false
-        heightAnchor.constraint(equalToConstant: 30).isActive = true
-        let stack = NSStackView()
-        stack.distribution = .fillEqually
-        stack.spacing = 6
-        for (label, name) in [("Bass solo", "solo"), ("Full mix", "full"), ("No bass", "nobass"), ("No vocals", "novocals")] {
-            let b = ClosureButton(title: label) { onSnap(name) }
-            b.bezelStyle = .rounded
-            b.controlSize = .small
-            stack.addArrangedSubview(b)
-            buttons[name] = b
-        }
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(stack)
-        NSLayoutConstraint.activate([
-            stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14),
-            stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -14),
-            stack.centerYAnchor.constraint(equalTo: centerYAnchor),
-        ])
-    }
-    required init?(coder: NSCoder) { fatalError() }
-}
-
-final class ClosureButton: NSButton {
+class ClosureButton: NSButton {
     var handler: () -> Void = {}
     convenience init(title: String, handler: @escaping () -> Void) {
         self.init(frame: .zero)
@@ -292,25 +249,6 @@ final class ClosureItem: NSMenuItem {
         self.handler = handler
     }
     @objc func fire() { handler() }
-}
-
-func viewItem(_ v: NSView) -> NSMenuItem {
-    let i = NSMenuItem()
-    i.view = v
-    return i
-}
-
-/// A thin line across the panel, with room around it.
-func separatorRow() -> NSView {
-    let line = NSBox()
-    line.boxType = .separator
-    return inset(line, top: 4, bottom: 4)
-}
-
-func textItem() -> NSMenuItem {
-    let i = NSMenuItem(title: "", action: nil, keyEquivalent: "")
-    i.isEnabled = false
-    return i
 }
 
 // MARK: - On-screen display (GNOME's OSD for hotkeys)
@@ -406,20 +344,20 @@ func registerHotkeys() {
 
 // MARK: - The menu bar item
 
-/// Clicking the icon opens a panel (a popover): the mix on top, the loop under it.
-/// It's a window rather than a menu, so it keeps one width, its rows don't move
-/// under the pointer, and it can stay open while you play. The settings (stem,
-/// model, beat click, log, quit) are behind the gear, or a right-click on the icon.
-final class Controller: NSObject, NSMenuDelegate, NSPopoverDelegate {
+/// Clicking the icon opens the mixer (Mix.swift), a popover: it keeps one width, its rows
+/// don't move under the pointer, and it can stay open while you play. The loop has a
+/// window of its own (Loop.swift). The settings (model, mono, beat click, log, quit) are
+/// behind the gear, or a right-click on the icon.
+final class Controller: NSObject, NSMenuDelegate, NSPopoverDelegate, NSWindowDelegate {
     static let shared = Controller()
 
     let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
     let settings = NSMenu()
     let popover = NSPopover()
-    let panel = NSStackView()
-    let width: CGFloat = 380
+    let mix = MixView { Controller.shared.send($0) }
+    /// The mixer as last read.
+    var mixPanel: [String: Any]?
     let hud = HUD()
-    let defaults = UserDefaults.standard
 
     var state: [String: Any]? // nil: stemflow isn't running
     var child: Process?
@@ -427,37 +365,12 @@ final class Controller: NSObject, NSMenuDelegate, NSPopoverDelegate {
     var starting: (since: Date, model: String)?
     var startError = ""
     var wantRunning = false
-    var back = 0.0 // where toggle-solo / toggle-nobass return to
-    var lastModelFor: [String: String] = [:]
-    var pending: String? // the model asked for, until it is loaded (or fails)
-    var wasLoading = false
     let queue = DispatchQueue(label: "stemflow.socket")
 
-    // rows
-    let titleLabel = lineLabel("Bass isolation", font: .boldSystemFont(ofSize: NSFont.systemFontSize), color: .labelColor)
-    let onSwitch = NSSwitch()
-    let desc = lineLabel()
-    var one: SliderRow!, boost: SliderRow!, bass: SliderRow!, band: SliderRow!
-    /// One slider per stem besides the target (hidden past the model's).
-    var extras: [SliderRow] = []
-    var snaps: SnapRow!
-    let sep1 = separatorRow()
-    let status = lineLabel(font: .systemFont(ofSize: NSFont.smallSystemFontSize - 1), color: .tertiaryLabelColor)
-    let loopSep = separatorRow()
-    let clickItem = ClosureItem("Beat click") {
-        let c = Controller.shared
-        c.send("set click \((c.state?["click"] as? Bool ?? false) ? "off" : "on")")
-    }
-    let beatOpts = NSMenuItem(title: "Meter and feel", action: nil, keyEquivalent: "")
-    var meterItems: [(Int, NSMenuItem)] = []
-    var feelItems: [(Double, NSMenuItem)] = []
-    let stemsItem = NSMenuItem(title: "Stem", action: nil, keyEquivalent: "")
-    let modelsItem = NSMenuItem(title: "Model", action: nil, keyEquivalent: "")
-    let expItem = ClosureItem("Experiments") { Controller.shared.flip("experiments") }
-    let advItem = ClosureItem("Separate sliders") { Controller.shared.flip("advanced") }
-    var modelsKey = ""
-    // looping (state["loop"], src/loopdeck.rs; Loop.swift)
+    // the loop's window (Loop.swift)
     let loopSec = LoopSection { Controller.shared.send($0) }
+    lazy var loopWindow = makeLoopWindow()
+    var loopOpen = false
     var menuOpen = false // the panel shows
     let viewQueue = DispatchQueue(label: "stemflow.loopview")
     var viewBusy = false
@@ -477,43 +390,6 @@ final class Controller: NSObject, NSMenuDelegate, NSPopoverDelegate {
         settings.delegate = self
         settings.autoenablesItems = false
 
-        one = SliderRow("Solo") { [unowned self] pos in
-            var b = 2 * pos - 1
-            if abs(b) < 0.04 { b = 0 } // detent at the original mix
-            send("set balance \(b)")
-        }
-        boost = SliderRow("Boost") { [unowned self] v in send("set bass \(1 + v * (maxBass - 1))") }
-        bass = SliderRow("Bass") { [unowned self] v in send("set bass \(v * maxBass)") }
-        band = SliderRow("Band") { [unowned self] v in send("set band \(v)") }
-        extras = (0..<maxExtras).map { i in SliderRow("") { [unowned self] v in send("set stem_level \(i + 1) \(v)") } }
-        snaps = SnapRow { [unowned self] name in snap(name) }
-
-        let meters = NSMenu()
-        for m in [0, 2, 3, 4, 5, 6, 7] {
-            let i = ClosureItem(m == 0 ? "Auto meter" : "\(m) beats per bar") { Controller.shared.send("set meter \(m)") }
-            meters.addItem(i)
-            meterItems.append((m, i))
-        }
-        meters.addItem(.separator())
-        for (f, label) in [(1.0, "As heard"), (0.5, "Half time"), (2.0, "Double time")] {
-            let i = ClosureItem(label) { Controller.shared.send("set feel \(f)") }
-            meters.addItem(i)
-            feelItems.append((f, i))
-        }
-        beatOpts.submenu = meters
-
-        stemsItem.submenu = NSMenu()
-        modelsItem.submenu = NSMenu()
-
-        for i in [clickItem, beatOpts, NSMenuItem.separator(), stemsItem, modelsItem, expItem, advItem,
-                  NSMenuItem.separator()] {
-            settings.addItem(i)
-        }
-        settings.addItem(ClosureItem("Open log") { NSWorkspace.shared.open(logURL) })
-        settings.addItem(ClosureItem("Earlier logs") {
-            NSWorkspace.shared.activateFileViewerSelecting([logFile(1)])
-        })
-        settings.addItem(ClosureItem("Quit stemflow") { Controller.shared.quit() })
         buildPanel()
 
         // Scrolling on the icon moves the mix.
@@ -526,16 +402,11 @@ final class Controller: NSObject, NSMenuDelegate, NSPopoverDelegate {
 
         let t = Timer(timeInterval: 1, repeats: true) { _ in self.poll() }
         RunLoop.main.add(t, forMode: .common) // keeps ticking while the panel is open
-        // The loop view moves with the playhead while the panel shows it.
+        // The loop view moves with the playhead while its window shows it.
         let v = Timer(timeInterval: 0.05, repeats: true) { _ in self.pollView() }
         RunLoop.main.add(v, forMode: .common)
         registerHotkeys()
         poll()
-    }
-
-    func flip(_ key: String) {
-        defaults.set(!defaults.bool(forKey: key), forKey: key)
-        sync()
     }
 
     // MARK: talking to stemflow
@@ -548,7 +419,7 @@ final class Controller: NSObject, NSMenuDelegate, NSPopoverDelegate {
     }
 
     func pollView() {
-        guard menuOpen, loopSec.hasLoop, !viewBusy else { return }
+        guard loopOpen, loopSec.hasLoop, !viewBusy else { return }
         viewBusy = true
         let bins = Int(loopSec.view.bounds.width / 2)
         viewQueue.async {
@@ -575,8 +446,10 @@ final class Controller: NSObject, NSMenuDelegate, NSPopoverDelegate {
         let was = state != nil
         state = s
         if s != nil && starting != nil { stopStarting("") }
-        if s == nil && was { modelsKey = "" }
+        if s == nil && was { mixPanel = nil }
         sync()
+        loadMix()
+        loadLoop()
     }
 
     func loop(_ cmd: String) { send("loop \(cmd)") }
@@ -593,30 +466,23 @@ final class Controller: NSObject, NSMenuDelegate, NSPopoverDelegate {
         }
     }
 
-    func snap(_ name: String) { send("snap \(name)") { self.osd() } }
-
     func nudge(_ d: Double) {
         guard isOn else { return osdOff() }
         send("nudge \(d)") { self.osd() }
     }
 
-    /// Jump to a snap point, or back to where you were if already there.
-    func toggle(_ name: String, at: Double) {
-        guard let b = state?["balance"] as? Double else { return osdOff() }
-        if abs(b - at) < 1e-3 {
-            send("set balance \(back)") { self.osd() }
-        } else {
-            back = b
-            snap(name)
-        }
+    /// Solo or no bass (`name`), or back to where you were if already there.
+    func toggle(_ name: String) {
+        guard isOn else { return osdOff() }
+        send("toggle \(name)") { self.osd() }
     }
 
     func hotkey(_ id: UInt32) {
         switch hotkeys.first(where: { $0.id == id })?.name {
         case "slide-left": nudge(-step)
         case "slide-right": nudge(step)
-        case "toggle-solo": toggle("solo", at: -1)
-        case "toggle-nobass": toggle("nobass", at: 1)
+        case "toggle-solo": toggle("solo")
+        case "toggle-nobass": toggle("nobass")
         case "toggle-running": setRunning(!isOnOrStarting)
         case "toggle-loop": toggleLoop()
         default: break
@@ -711,49 +577,27 @@ final class Controller: NSObject, NSMenuDelegate, NSPopoverDelegate {
         NSApp.terminate(nil)
     }
 
-    // MARK: contents
-
-    // MARK: the panel
+    // MARK: the panel and the loop window
 
     func buildPanel() {
-        onSwitch.controlSize = .small
-        onSwitch.target = self
-        onSwitch.action = #selector(switched)
-        let gear = ClosureButton(title: "") { [unowned self] in showSettings() }
-        gear.bezelStyle = .texturedRounded
-        gear.isBordered = false
-        gear.image = NSImage(systemSymbolName: "gearshape", accessibilityDescription: "Settings")
-        gear.toolTip = "Stem, model, beat click, log, quit"
-        gearButton = gear
-        let head = NSStackView(views: [titleLabel, onSwitch, gear])
-        head.spacing = 8
-        titleLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
-
-        panel.orientation = .vertical
-        panel.alignment = .leading
-        panel.spacing = 4
-        panel.edgeInsets = NSEdgeInsets(top: 10, left: 0, bottom: 10, right: 0)
-        panel.translatesAutoresizingMaskIntoConstraints = false
-        for v in [inset(head), inset(desc), one!, boost!, bass!] + extras + [band!, snaps!, sep1, inset(status), loopSep,
-                  loopSec.box] as [NSView] {
-            panel.addArrangedSubview(v)
-            v.widthAnchor.constraint(equalTo: panel.widthAnchor).isActive = true
-        }
-        panel.widthAnchor.constraint(equalToConstant: width).isActive = true
-        loopSec.onResize = { [unowned self] in fit() }
-
+        mix.clef.handler = { [unowned self] in setRunning(!isOnOrStarting) }
+        mix.gear.handler = { [unowned self] in showSettings() }
+        mix.loopButton.handler = { [unowned self] in toggleLoopWindow() }
+        mix.onResize = { [unowned self] in fit() }
         let vc = NSViewController()
-        vc.view = panel
+        vc.view = mix
         popover.contentViewController = vc
+        popover.appearance = NSAppearance(named: .darkAqua)
         popover.behavior = .transient
         popover.animates = false
         popover.delegate = self
+        loopSec.reload = { [unowned self] in loadLoop() }
     }
 
     /// The panel's height to its shown rows (its width never changes).
     func fit() {
-        panel.layoutSubtreeIfNeeded()
-        let size = NSSize(width: width, height: panel.fittingSize.height)
+        mix.layoutSubtreeIfNeeded()
+        let size = NSSize(width: MixView.width, height: mix.fittingSize.height)
         if popover.contentSize != size { popover.contentSize = size }
     }
 
@@ -762,24 +606,33 @@ final class Controller: NSObject, NSMenuDelegate, NSPopoverDelegate {
         if ev?.type == .rightMouseUp || ev?.modifierFlags.contains(.control) == true { return showSettings() }
         if popover.isShown { return popover.performClose(nil) }
         guard let b = item.button else { return }
-        sync()
+        sync(mixer: true)
         fit()
         NSApp.activate(ignoringOtherApps: true)
         popover.show(relativeTo: b.bounds, of: b, preferredEdge: .minY)
         popover.contentViewController?.view.window?.makeKey()
     }
 
-    var gearButton: NSButton?
-
+    /// The panel's settings (as last read), then the app's own.
     func showSettings() {
-        if let g = gearButton, popover.isShown {
-            settings.popUp(positioning: nil, at: NSPoint(x: 0, y: g.bounds.height + 4), in: g)
+        settings.removeAllItems()
+        for row in mix.setup where !(row["hidden"] as? Bool ?? false) {
+            for i in row["items"] as? [[String: Any]] ?? [] {
+                settingItems(i) { Controller.shared.send($0) }.forEach(settings.addItem)
+            }
+        }
+        if settings.numberOfItems > 0 { settings.addItem(.separator()) }
+        settings.addItem(ClosureItem("Open log") { NSWorkspace.shared.open(logURL) })
+        settings.addItem(ClosureItem("Earlier logs") {
+            NSWorkspace.shared.activateFileViewerSelecting([logFile(1)])
+        })
+        settings.addItem(ClosureItem("Quit stemflow") { Controller.shared.quit() })
+        if popover.isShown {
+            settings.popUp(positioning: nil, at: NSPoint(x: 0, y: mix.gear.bounds.height + 4), in: mix.gear)
         } else if let b = item.button {
             settings.popUp(positioning: nil, at: NSPoint(x: 0, y: b.bounds.height + 5), in: b)
         }
     }
-
-    @objc func switched() { setRunning(onSwitch.state == .on) }
 
     func popoverWillShow(_ notification: Notification) {
         menuOpen = true
@@ -788,189 +641,140 @@ final class Controller: NSObject, NSMenuDelegate, NSPopoverDelegate {
 
     func popoverDidClose(_ notification: Notification) { menuOpen = false }
 
-    /// The loop panel, as stemflow declares it (`loop panel`).
-    func loadPanel() {
-        guard isOn, loopState != nil else { return loopSec.render(nil) }
+    func makeLoopWindow() -> NSWindow {
+        let w = LoopNSWindow(contentRect: NSRect(x: 0, y: 0, width: 830, height: 440),
+                             styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: true)
+        w.appearance = NSAppearance(named: .darkAqua)
+        w.backgroundColor = Plum.ground
+        w.titlebarAppearsTransparent = true
+        w.isReleasedWhenClosed = false
+        w.contentView = loopSec.root
+        w.contentMinSize = NSSize(width: 780, height: 400)
+        w.delegate = self
+        w.center()
+        w.setFrameAutosaveName("loop")
+        loopSec.onTitle = { [unowned w] t in if w.title != t { w.title = t } }
+        return w
+    }
+
+    func toggleLoopWindow() {
+        if loopOpen { return loopWindow.close() }
+        loopOpen = true
+        popover.performClose(nil)
+        NSApp.activate(ignoringOtherApps: true)
+        loopWindow.makeKeyAndOrderFront(nil)
+        loadLoop()
+        sync(mixer: true)
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        loopOpen = false
+        sync(mixer: true)
+    }
+
+    /// The mixer, as stemflow declares it (`mix panel`), while it shows.
+    func loadMix() {
+        guard isOn, menuOpen || mixPanel == nil else { return }
         queue.async {
-            var p = requestAny("loop panel") as? [String: Any]
-            // an engine older than the shared panel: say so rather than show nothing
-            if let e = p?["error"] as? String, e.contains("panel") {
-                let note = "This stemflow is too old for the loop panel: cargo build --release, then switch it off and on"
-                p = ["rows": [["id": "note", "items": [["kind": "text", "text": note, "style": "small"]]]]]
+            let p = request("mix panel")
+            DispatchQueue.main.async {
+                guard self.isOn else { return }
+                self.mixPanel = p
+                self.sync(mixer: true)
             }
+        }
+    }
+
+    /// The loop panel, as stemflow declares it (`loop panel`), while its window shows.
+    func loadLoop() {
+        guard loopOpen else { return }
+        guard isOn else { return loopSec.render(nil, why: "stemflow is off") }
+        guard loopState != nil else { return loopSec.render(nil, why: "No looping: there is no beat model") }
+        queue.async {
+            let p = request("loop panel")
             DispatchQueue.main.async { self.loopSec.render(p) }
         }
     }
 
-
-    func fillModels(_ models: [[String]], current: String) {
-        let stemOfId = { (id: String) in models.first { $0[0] == id }.map(stemOf) ?? "bass" }
-        if !current.isEmpty { lastModelFor[stemOfId(current)] = current }
-        let loading = (state?["status"] as? String ?? "").hasPrefix("Loading")
-        let shown = loading && pending != nil ? pending! : current
-        let key = "\(models)|\(shown)|\(loading)"
-        if key == modelsKey { return }
-        modelsKey = key
-        let stem = stemOfId(shown)
-        // no "· loading…" in the titles: the panel's status line already says it, and
-        // a title that changes re-lays the open menu
-        let tail = ""
-
-        let sm = stemsItem.submenu!
-        sm.removeAllItems()
-        // the daemon's order, each stem key once
-        var seen: [String: String] = [:], keys: [String] = []
-        for m in models where seen[stemOf(m)] == nil {
-            seen[stemOf(m)] = stemLabelOf(m)
-            keys.append(stemOf(m))
-        }
-        for s in keys {
-            let i = ClosureItem(seen[s]!) { if s != stem { Controller.shared.setStem(s, models) } }
-            i.state = s == stem ? .on : .off
-            sm.addItem(i)
-        }
-        stemsItem.title = "Stem: \(seen[stem] ?? stem)\(tail)"
-
-        let mm = modelsItem.submenu!
-        mm.removeAllItems()
-        for m in models where stemOf(m) == stem {
-            let id = m[0]
-            let i = ClosureItem(m[1]) { Controller.shared.setModel(id) }
-            i.state = id == shown ? .on : .off
-            mm.addItem(i)
-        }
-        let label = models.first { $0[0] == shown }?[1] ?? shown
-        modelsItem.title = "Model: \(label)\(tail)"
-    }
-
-    func setStem(_ stem: String, _ models: [[String]]) {
-        let known = { (id: String?) in id != nil && models.contains { $0[0] == id } }
-        let id = known(lastModelFor[stem]) ? lastModelFor[stem]! : models.first { stemOf($0) == stem }?[0]
-        if let id { setModel(id) } else { hud.show("No \(stem) model in the models folder", level: nil) }
-    }
-
-    func setModel(_ id: String) {
-        pending = id
-        send("set model \(id)")
-    }
-
-    func sync() {
-        let on = isOn
-        let adv = defaults.bool(forKey: "advanced")
-        let exp = defaults.bool(forKey: "experiments")
-        onSwitch.state = isOnOrStarting ? .on : .off
-        expItem.state = exp ? .on : .off
-        advItem.state = adv ? .on : .off
-        defer { fit() }
-        let rows: [NSView] = [one, boost, bass, band] + extras + [snaps, sep1, status.superview!]
-        for r in rows { r.isHidden = !on }
-        for i in [modelsItem, stemsItem, clickItem, beatOpts] { i.isHidden = !on }
-        loopSep.isHidden = !on || loopSec.box.isHidden
-        desc.superview?.isHidden = !on && starting == nil && startError.isEmpty
-        if !on { loopSec.render(nil) }
-
-        let button = item.button
+    /// Show the state: `mixer`, with the mixer too (when it's fresh: an old one would
+    /// pull a level back for a moment).
+    func sync(mixer: Bool = false) {
+        mix.windowOpen = loopOpen
         guard let s = state else {
-            button?.image = starting != nil ? statusIcon(tint: clefOn, alpha: 0.5) : statusIcon(tint: nil)
-            titleLabel.stringValue = "Bass isolation"
+            item.button?.image = starting != nil ? statusIcon(tint: clefOn, alpha: 0.5) : statusIcon(tint: nil)
+            mix.clef.image = statusIcon(tint: starting != nil ? clefOn : Plum.soft, alpha: 0.6)
             if let st = starting {
                 let secs = Int(Date().timeIntervalSince(st.since))
-                desc.stringValue = "Loading \(st.model.isEmpty ? "the model" : st.model)… \(secs) s"
+                mix.off("Loading \(st.model.isEmpty ? "the model" : st.model)… \(secs) s")
             } else {
-                desc.stringValue = startError
+                mix.off(startError.isEmpty ? "Off: press the clef to start" : startError)
             }
-            desc.toolTip = desc.stringValue
             return
         }
         let over = s["overruns"] as? Int ?? 0
-        button?.image = statusIcon(tint: over > 0 ? clefWarn : clefOn)
-
-        // the model's stems besides the target, and their levels (older daemons: second only)
-        let stemPairs = (s["stems"] as? [[String]]) ?? []
-        var extraStems = stemPairs.dropFirst().map { $0[0] }
-        var extraLevels = ((s["stem_levels"] as? [Double]) ?? []).dropFirst().map { $0 }
-        if stemPairs.isEmpty, let sec = s["second"] as? String, !sec.isEmpty {
-            extraStems = [sec]
-            extraLevels = [s["second_level"] as? Double ?? 1]
+        item.button?.image = statusIcon(tint: over > 0 ? clefWarn : clefOn)
+        guard mixer, let p = mixPanel else { return }
+        if p["strips"] == nil {
+            // an engine older than this app: say so rather than show nothing
+            mix.clef.image = statusIcon(tint: clefOn)
+            return mix.off("This stemflow is older than its menu: cargo build --release, then switch it off and on")
         }
-        let three = !extraStems.isEmpty
-        let name = { (x: String) in x.replacingOccurrences(of: "_", with: " ") }
-        one.isHidden = adv || three
-        boost.isHidden = adv || three
-        bass.isHidden = !(adv || three)
-        band.isHidden = !(adv || three)
-        for (i, row) in extras.enumerated() { row.isHidden = i >= extraStems.count }
-        snaps.buttons["novocals"]?.isHidden = !three
-
-        let t = s["target"] as? String ?? "bass"
-        let T = cap(t)
-        titleLabel.stringValue = three ? "\(([T] + extraStems.map(name)).joined(separator: " + ")) isolation"
-            : "\(T) isolation\(t == "vocals" ? " (karaoke)" : "")"
-        bass.label.stringValue = T
-        snaps.buttons["solo"]?.title = "\(T) solo"
-        snaps.buttons["nobass"]?.title = "No \(t)"
-        let statusText = s["status"] as? String ?? ""
-        desc.stringValue = statusText.isEmpty ? (s["description"] as? String ?? "") : statusText
-        desc.toolTip = desc.stringValue
-
-        let balance = s["balance"] as? Double ?? 0
-        let b = s["bass"] as? Double ?? 1
-        let bd = s["band"] as? Double ?? 1
-        one.set((balance + 1) / 2, "No \(t)")
-        boost.set(max(0, b - 1) / (maxBass - 1), b > 1 ? "+\(Int(((b - 1) * 100).rounded()))%" : "off")
-        bass.set(b / maxBass, "\(Int((b * 100).rounded()))%")
-        band.set(bd, "\(Int((bd * 100).rounded()))%")
-        for (i, e) in extraStems.enumerated() where i < extras.count {
-            extras[i].label.stringValue = cap(name(e))
-            let lv = i < extraLevels.count ? extraLevels[i] : 1
-            extras[i].set(lv, "\(Int((lv * 100).rounded()))%")
-        }
-        if three {
-            // "No vocals" takes the vocals out wherever they are, else the first extra
-            let out = extraStems.contains("vocals") ? "vocals" : extraStems[0]
-            snaps.buttons["novocals"]?.title = "No \(name(out))"
-        }
-
-        let app = s["app"] as? String ?? ""
-        let lat = s["latency"] as? Double ?? 0, comp = s["compute"] as? Double ?? 0, hop = s["hop"] as? Double ?? 0
-        status.stringValue = String(format: "%@ · %.1f s behind · model %.2f s of %.1f s", app, lat, comp, hop)
-            + (over > 0 ? " · \(over) dropouts" : "")
-
-        // No beat tracker model: no click (as the extension hides it for old daemons).
-        let tracker = s["beat_tracker"] as? Bool ?? false
-        clickItem.isHidden = !tracker
-        beatOpts.isHidden = !tracker
-        let click = s["click"] as? Bool ?? false
-        let beats = s["beats"] as? String ?? ""
-        clickItem.state = click ? .on : .off
-        // The settings menu's titles stay put while it's open (a title that changes
-        // width every second re-lays the menu and its open submenu jumps); the
-        // live beat count goes in the panel's status line instead.
-        if click && !beats.isEmpty { status.stringValue += " · \(beats)" }
-        let meter = s["meter"] as? Int ?? 0
-        let feel = s["feel"] as? Double ?? 1
-        for (m, i) in meterItems { i.state = m == meter ? .on : .off }
-        for (f, i) in feelItems { i.state = f == feel ? .on : .off }
-        beatOpts.title = "Meter and feel: \(meter > 0 ? "\(meter)/bar" : "auto meter")"
-            + (feel == 0.5 ? " · half time" : feel == 2 ? " · double time" : "")
-
-        loadPanel()
-
-        let loading = statusText.hasPrefix("Loading")
-        if wasLoading && !loading { pending = nil }
-        wasLoading = loading
-        let model = s["model"] as? String ?? ""
-        let models = (s["models"] as? [[String]]) ?? []
-        stemsItem.isHidden = model.isEmpty
-        modelsItem.isHidden = !exp || model.isEmpty
-        if !model.isEmpty { fillModels(models, current: model) }
+        mix.render(p) { statusIcon(tint: $0 ? clefWarn : clefOn) }
     }
+}
+
+// MARK: - Pictures of the UI (CI, and for looking at a change without audio or models)
+
+/// `Stemflow --snapshot <dir> <ui-demo.json>`: the panel and the loop window drawn from
+/// tools/ui-demo.json (kept current by `cargo test`), as PNGs.
+func snapshot(_ dir: String, _ demo: String) throws {
+    let data = try Data(contentsOf: URL(fileURLWithPath: demo))
+    let j = try JSONSerialization.jsonObject(with: data) as? [String: Any] ?? [:]
+    let save = { (v: NSView, size: NSSize?, name: String) throws in
+        let w = NSWindow(contentRect: NSRect(origin: .zero, size: size ?? NSSize(width: MixView.width, height: 100)),
+                         styleMask: [.borderless], backing: .buffered, defer: false)
+        w.appearance = NSAppearance(named: .darkAqua)
+        w.contentView = v
+        v.layoutSubtreeIfNeeded()
+        w.setContentSize(size ?? v.fittingSize)
+        v.layoutSubtreeIfNeeded()
+        guard let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds) else { return }
+        v.cacheDisplay(in: v.bounds, to: rep)
+        print(name, Int(v.bounds.width), "x", Int(v.bounds.height), v.hasAmbiguousLayout ? "AMBIGUOUS" : "")
+        try rep.representation(using: .png, properties: [:])?
+            .write(to: URL(fileURLWithPath: dir).appendingPathComponent(name + ".png"))
+    }
+    for scene in ["live", "looping"] {
+        let s = j[scene] as? [String: Any] ?? [:]
+        let mix = MixView { _ in }
+        mix.gear.image = NSImage(systemSymbolName: "gearshape", accessibilityDescription: nil)
+        mix.render(s["mix"] as? [String: Any] ?? [:]) { statusIcon(tint: $0 ? clefWarn : clefOn) }
+        try save(mix, nil, "mix-\(scene)")
+        let loop = LoopSection { _ in }
+        loop.render(s["loop"] as? [String: Any])
+        if scene == "looping" { loop.view.pic = LoopPic(j["view"] as? [String: Any]) }
+        try save(loop.root, NSSize(width: 830, height: 440), "loop-\(scene)")
+        if scene == "looping" { try save(loop.bars, nil, "bars") }
+    }
+    let off = MixView { _ in }
+    off.clef.image = statusIcon(tint: Plum.soft, alpha: 0.6)
+    off.off("Off: press the clef to start")
+    try save(off, nil, "mix-off")
 }
 
 // MARK: - main
 
 let app = NSApplication.shared
 app.setActivationPolicy(.accessory)
+if CommandLine.arguments.count == 4, CommandLine.arguments[1] == "--snapshot" {
+    do {
+        try snapshot(CommandLine.arguments[2], CommandLine.arguments[3])
+        exit(0)
+    } catch {
+        fputs("snapshot: \(error)\n", stderr)
+        exit(1)
+    }
+}
 Controller.shared.setup()
 signal(SIGINT) { _ in DispatchQueue.main.async { Controller.shared.quit() } }
 app.run()

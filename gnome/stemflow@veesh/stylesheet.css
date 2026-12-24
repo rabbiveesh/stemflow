@@ -1,0 +1,23 @@
+/* The menu's muted plum; src/mixer.rs has the instruments' colours. */
+.stemflow-menu { background-color: #231B26; border-color: #3B2F40; color: #F4EEF2; }
+.stemflow-row { spacing: 6px; }
+.stemflow-title { font-weight: bold; color: #F4EEF2; }
+.stemflow-small { font-size: 9pt; color: #BBAEBF; }
+.stemflow-notice { font-size: 9pt; color: #E3A46F; }
+.stemflow-flat { padding: 4px; border-radius: 6px; color: #BBAEBF; }
+.stemflow-flat:hover, .stemflow-flat:focus { background-color: #3B2F40; }
+.stemflow-button { background-color: #3B2F40; color: #F4EEF2; border-radius: 6px; padding: 4px 8px; font-size: 9pt; }
+.stemflow-button:hover, .stemflow-button:focus { background-color: #4B3D51; }
+.stemflow-button:insensitive { color: #7A6E7E; background-color: #2C2330; }
+.stemflow-button:checked { background-color: #B4C98A; color: #19131C; }
+.stemflow-accent { background-color: #E3A46F; color: #19131C; }
+.stemflow-accent:hover, .stemflow-accent:focus { background-color: #EDB88A; }
+.stemflow-accent:insensitive { background-color: #2C2330; color: #7A6E7E; }
+.stemflow-ms { width: 24px; height: 24px; padding: 0; border-radius: 6px; font-size: 9pt; font-weight: bold;
+  color: #BBAEBF; background-color: #2C2330; text-align: center; }
+.stemflow-ms:hover, .stemflow-ms:focus { background-color: #4B3D51; }
+.stemflow-dot { width: 12px; height: 12px; border-radius: 8px; border: 2px solid; }
+.stemflow-chip { border-radius: 10px; padding: 2px 9px; font-size: 9pt; background-color: #2C2330; }
+.stemflow-chip:hover, .stemflow-chip:focus { background-color: #4B3D51; }
+.stemflow-level { color: #F4EEF2; font-size: 10pt; padding: 0 9px; }
+.stemflow-setting { font-size: 10pt; padding-top: 3px; padding-bottom: 3px; }

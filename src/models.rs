@@ -57,13 +57,25 @@ pub fn stem_label(stem: &str) -> String {
     stem.replace('_', " ")
 }
 
+/// An instrument as the mixer names it.
+pub fn instrument_label(stem: &str) -> String {
+    match stem {
+        "other" => "Horns & other".into(),
+        s => cap(&stem_label(s)),
+    }
+}
+
 impl Model {
-    /// What the Stem picker files it under: its stems joined by '+' ("bass+vocals").
-    pub fn stem_key(&self) -> String {
+    /// Every stem it plays, the target first.
+    pub fn stems(&self) -> Vec<&'static str> {
         std::iter::once(self.target)
             .chain(self.extras.iter().copied())
-            .collect::<Vec<_>>()
-            .join("+")
+            .collect()
+    }
+
+    /// What the Stem picker files it under: its stems joined by '+' ("bass+vocals").
+    pub fn stem_key(&self) -> String {
+        self.stems().join("+")
     }
 }
 
@@ -86,7 +98,7 @@ pub fn stem_key_label(key: &str) -> String {
         .join(" + "))
 }
 
-fn cap(s: &str) -> String {
+pub fn cap(s: &str) -> String {
     let mut c = s.chars();
     c.next()
         .map_or(String::new(), |f| f.to_uppercase().chain(c).collect())
