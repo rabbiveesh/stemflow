@@ -38,6 +38,10 @@ const IFACE = `
     <property name="Band" type="d" access="readwrite"/>
     <property name="Second" type="s" access="read"/>
     <property name="SecondLevel" type="d" access="readwrite"/>
+    <property name="Stems" type="as" access="read"/>
+    <property name="StemLevels" type="ad" access="read"/>
+    <property name="ModelInfo" type="a(ssss)" access="read"/>
+    <method name="SetStemLevel"><arg type="u" direction="in"/><arg type="d" direction="in"/></method>
     <property name="Description" type="s" access="read"/>
     <property name="Target" type="s" access="read"/>
     <property name="Model" type="s" access="readwrite"/>
@@ -110,29 +114,10 @@ function unitState(cb) {
                 ([v]) => cb(v.deep_unpack())));
 }
 
-/* The stems a model can isolate, as src/models.rs knows them: a model's id ends in
- * `_<stem>`, or `_<stem>+<stem>` for a model that separates two at once; anything
- * else is a bass model. */
-const STEMS = ['bass', 'bass+vocals', 'vocals', 'other', 'piano', 'guitar',
-    'lead_guitar+rhythm_guitar', 'lead_guitar', 'rhythm_guitar', 'drums'];
-const STEM_LABELS = {
-    bass: 'Bass', 'bass+vocals': 'Bass + vocals', vocals: 'Vocals (karaoke)',
-    other: 'Other (horns, strings…)', piano: 'Piano', guitar: 'Guitar',
-    'lead_guitar+rhythm_guitar': 'Lead + rhythm guitar', lead_guitar: 'Lead guitar',
-    rhythm_guitar: 'Rhythm guitar', drums: 'Drums',
-};
-/* Known stems first, longest first (so `_lead_guitar` isn't taken for `_guitar`), then any
- * other `_<stem>+<stem>` pair. */
-const STEMS_BY_LENGTH = [...STEMS].sort((a, b) => b.length - a.length);
-function stemOf(id) {
-    const known = STEMS_BY_LENGTH.find(s => id.endsWith(`_${s}`));
-    if (known)
-        return known;
-    const two = id.match(/_([a-z]+\+[a-z]+)$/);
-    if (two)
-        return two[1];
-    return 'bass';
-}
+/* Which Stem picker entry a model is filed under, and that entry's label, come from
+ * the daemon (ModelInfo: id, label, stem key, stem label), so the stems are named in
+ * src/models.rs only. An older daemon without it: everything is a bass model. */
+const MAX_EXTRAS = 3;
 
 /* A switch row that flips without closing the menu (GNOME's own closes it, which
  * is jarring for switches that only rearrange the menu). */
@@ -220,11 +205,15 @@ class StemflowIndicator extends PanelMenu.Button {
         // Advanced mode: each level on its own (the target slider runs to MAX_BASS).
         this._bass = new SliderRow('Bass', v => this._set('Bass', v * MAX_BASS));
         this._band = new SliderRow('Band', v => this._set('Band', v));
-        // A two-stem model (bass + vocals) always shows three plain sliders: bass,
-        // that stem (labelled with its name) and the band (everything else).
-        this._second = new SliderRow('', v => this._set('SecondLevel', v));
+        // A multi-stem model (bass + vocals, ...) always shows plain sliders: the
+        // target, each other stem (labelled with its name, from the daemon) and the band.
+        this._extras = [];
         this.menu.addMenuItem(this._bass);
-        this.menu.addMenuItem(this._second);
+        for (let i = 0; i < MAX_EXTRAS; i++) {
+            const row = new SliderRow('', v => this._setStemLevel(i + 1, v));
+            this._extras.push(row);
+            this.menu.addMenuItem(row);
+        }
         this.menu.addMenuItem(this._band);
 
         const snaps = new PopupMenu.PopupBaseMenuItem({ activate: false, reactive: false });
@@ -393,6 +382,11 @@ class StemflowIndicator extends PanelMenu.Button {
             this._proxy[prop] = v;
     }
 
+    _setStemLevel(i, v) {
+        if (this._proxy)
+            this._proxy.SetStemLevelRemote(i, v, () => {});
+    }
+
     _snap(name) {
         if (!this._proxy)
             return;
@@ -495,8 +489,10 @@ class StemflowIndicator extends PanelMenu.Button {
                     const [props] = conn.call_finish(res).deep_unpack();
                     const v = k => props[k].deep_unpack();
                     const over = v('Overruns');
-                    if (props.Models)
-                        this._fillModels(v('Models'), v('Model'));
+                    if (props.ModelInfo)
+                        this._fillModels(v('ModelInfo'), v('Model'));
+                    else if (props.Models)
+                        this._fillModels(v('Models').map(([id, l]) => [id, l, 'bass', 'Bass']), v('Model'));
                     // the song position isn't announced: read it while showing it
                     if (props.LoopState && v('LoopState') !== 'null')
                         this._loopSec.load();
@@ -515,7 +511,7 @@ class StemflowIndicator extends PanelMenu.Button {
         const list = this._modelList || [];
         const known = id => list.some(([m]) => m === id);
         const id = known(this._lastModel[target]) ? this._lastModel[target]
-            : (list.find(([m]) => stemOf(m) === target) || [])[0];
+            : (list.find(([, , k]) => k === target) || [])[0];
         if (id)
             this._setModel(id);
         else
@@ -526,8 +522,10 @@ class StemflowIndicator extends PanelMenu.Button {
         return !!this._proxy && (this._proxy.Status || '').startsWith('Loading');
     }
 
+    /* models: [id, label, stem key, stem label], in the daemon's order. */
     _fillModels(models, current) {
         this._modelList = models;
+        const stemOf = id => (models.find(([m]) => m === id) || [])[2] || 'bass';
         if (current)
             this._lastModel[stemOf(current)] = current;
         // While a model loads, the pickers already show the one asked for.
@@ -543,8 +541,15 @@ class StemflowIndicator extends PanelMenu.Button {
         const dot = on => (on ? PopupMenu.Ornament.DOT : PopupMenu.Ornament.NONE);
 
         this._stems.menu.removeAll();
-        for (const s of STEMS.filter(t => models.some(([id]) => stemOf(id) === t))) {
-            const item = new PopupMenu.PopupMenuItem(STEM_LABELS[s]);
+        const keys = [];
+        const labels = {};
+        for (const [, , k, kl] of models) {
+            if (!(k in labels))
+                keys.push(k);
+            labels[k] = kl;
+        }
+        for (const s of keys) {
+            const item = new PopupMenu.PopupMenuItem(labels[s]);
             item.setOrnament(dot(s === stem));
             item.connect('activate', () => {
                 if (s !== stem)
@@ -552,7 +557,7 @@ class StemflowIndicator extends PanelMenu.Button {
             });
             this._stems.menu.addMenuItem(item);
         }
-        this._stems.label.text = `Stem: ${STEM_LABELS[stem]}${tail}`;
+        this._stems.label.text = `Stem: ${labels[stem] || stem}${tail}`;
 
         this._models.menu.removeAll();
         for (const [id, label] of models.filter(([id]) => stemOf(id) === stem)) {
@@ -587,7 +592,7 @@ class StemflowIndicator extends PanelMenu.Button {
         // Off: the clef takes the bar's own colour (white); on: water-blue.
         if (!on || this._clef.style !== CLEF_WARN)
             this._clef.style = on ? CLEF : '';
-        for (const w of [this._desc, this._snaps, this._one, this._boost, this._bass, this._band, this._second, this._status, this._models, this._stems])
+        for (const w of [this._desc, this._snaps, this._one, this._boost, this._bass, this._band, ...this._extras, this._status, this._models, this._stems])
             w.visible = on;
         // Older daemons have no beat click.
         const beats = on && this._proxy.Click !== null;
@@ -623,19 +628,23 @@ class StemflowIndicator extends PanelMenu.Button {
             this._clef.style = starting ? CLEF_DIM : '';
             return;
         }
-        // Older daemons have no Second.
-        const second = this._proxy.Second || '';
-        const three = !!second;
+        // The model's stems besides the target (older daemons: Second only).
+        const p0 = this._proxy;
+        const extras = p0.Stems ? p0.Stems.slice(1)
+            : (p0.Second ? [p0.Second] : []);
+        const levels = p0.StemLevels ? p0.StemLevels.slice(1) : [p0.SecondLevel];
+        const three = extras.length > 0;
         this._one.visible = this._boost.visible = !adv && !three;
         this._bass.visible = this._band.visible = adv || three;
-        this._second.visible = three;
+        this._extras.forEach((row, i) => (row.visible = i < extras.length));
         this._snapButtons.novocals.visible = three;
+        const name = s => s.replace(/_/g, ' ');
         const p = this._proxy;
         // "Bass" is whichever stem stemflow targets (the Stem picker, or
         // `stemflow live --target vocals`). Older daemons have no Target.
         const t = p.Target || 'bass';
         const T = t[0].toUpperCase() + t.slice(1);
-        this._switch.label.text = three ? `${T} + ${second} isolation`
+        this._switch.label.text = three ? `${[T, ...extras.map(name)].join(' + ')} isolation`
             : `${T} isolation${t === 'vocals' ? ' (karaoke)' : ''}`;
         this._bass._label.text = T;
         this._snapButtons.solo.label = `${T} solo`;
@@ -654,11 +663,16 @@ class StemflowIndicator extends PanelMenu.Button {
             p.Bass > 1 ? `+${Math.round((p.Bass - 1) * 100)}%` : 'off');
         this._bass.set(p.Bass / MAX_BASS, `${Math.round(p.Bass * 100)}%`);
         this._band.set(p.Band, `${Math.round(p.Band * 100)}%`);
+        extras.forEach((e, i) => {
+            const n = name(e);
+            this._extras[i]._label.text = n[0].toUpperCase() + n.slice(1);
+            const lv = levels[i] ?? 1;
+            this._extras[i].set(lv, `${Math.round(lv * 100)}%`);
+        });
         if (three) {
-            this._second._label.text = second[0].toUpperCase() + second.slice(1);
-            const lv = p.SecondLevel;
-            this._second.set(lv, `${Math.round(lv * 100)}%`);
-            this._snapButtons.novocals.label = `No ${second}`;
+            // "No vocals" takes the vocals out wherever they are, else the first extra
+            const out = extras.includes('vocals') ? 'vocals' : extras[0];
+            this._snapButtons.novocals.label = `No ${name(out)}`;
         }
     }
 

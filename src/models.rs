@@ -24,8 +24,9 @@ pub struct Model {
     pub arch: Arch,
     /// The stem it isolates: one of `STEMS`.
     pub target: &'static str,
-    /// A second stem the same run separates (`bsrofo_sw_bass+vocals`), if any.
-    pub second: Option<&'static str>,
+    /// The other stems the same run separates, in its order (`bsrofo_sw_bass+vocals`:
+    /// vocals; at most `control::MAX_EXTRAS`).
+    pub extras: Vec<&'static str>,
     pub path: PathBuf,
 }
 
@@ -56,12 +57,57 @@ pub fn stem_label(stem: &str) -> String {
     stem.replace('_', " ")
 }
 
-/// `name` without a `+<stem>` suffix, and that stem.
-fn split_second(name: &str) -> (&str, Option<&'static str>) {
-    by_length()
+impl Model {
+    /// What the Stem picker files it under: its stems joined by '+' ("bass+vocals").
+    pub fn stem_key(&self) -> String {
+        std::iter::once(self.target)
+            .chain(self.extras.iter().copied())
+            .collect::<Vec<_>>()
+            .join("+")
+    }
+}
+
+/// A Stem picker entry's label: "Bass", "Vocals (karaoke)", "Bass + vocals", ...
+/// Every UI shows these (from D-Bus `ModelInfo` or the socket's `models`), so the names
+/// live here only.
+pub fn stem_key_label(key: &str) -> String {
+    let parts: Vec<&str> = key.split('+').collect();
+    if let [one] = parts.as_slice() {
+        return match *one {
+            "vocals" => "Vocals (karaoke)".into(),
+            "other" => "Other (horns, strings…)".into(),
+            s => cap(&stem_label(s)),
+        };
+    }
+    cap(&parts
+        .iter()
+        .map(|s| stem_label(s))
+        .collect::<Vec<_>>()
+        .join(" + "))
+}
+
+fn cap(s: &str) -> String {
+    let mut c = s.chars();
+    c.next()
+        .map_or(String::new(), |f| f.to_uppercase().chain(c).collect())
+}
+
+/// `name` without its `+<stem>` suffixes, and those stems in order
+/// (`bsrofo_sw_bass+vocals+lead_guitar` -> `bsrofo_sw_bass`, [vocals, lead_guitar]).
+fn split_extras(name: &str) -> (&str, Vec<&'static str>) {
+    let mut rest = name;
+    let mut extras = Vec::new();
+    while let Some((head, t)) = by_length()
         .into_iter()
-        .find_map(|t| Some((name.strip_suffix(t)?.strip_suffix('+')?, Some(t))))
-        .unwrap_or((name, None))
+        .find_map(|t| Some((rest.strip_suffix(t)?.strip_suffix('+')?, t)))
+    {
+        extras.insert(0, t);
+        rest = head;
+    }
+    if extras.len() > crate::stream::MAX_EXTRAS {
+        return (name, Vec::new());
+    }
+    (rest, extras)
 }
 
 fn classify(stem: &str) -> Option<(Arch, &'static str, &'static str)> {
@@ -87,7 +133,7 @@ fn model(dir: &Path, rel: &Path) -> Option<Model> {
     if rel.extension()? != "onnx" {
         return None;
     }
-    let (stem, second) = split_second(rel.file_stem()?.to_str()?);
+    let (stem, extras) = split_extras(rel.file_stem()?.to_str()?);
     let (arch, target, name) = classify(stem)?;
     let id = rel.with_extension("").to_str()?.to_string();
     let label = match rel
@@ -98,17 +144,22 @@ fn model(dir: &Path, rel: &Path) -> Option<Model> {
         Some(exp) => format!("{exp}: {name}"),
         None => name.to_string(),
     };
-    let label = match (target, second) {
-        (t, Some(s)) => format!("{label} ({} + {})", stem_label(t), stem_label(s)),
-        ("bass", None) => label,
-        (t, None) => format!("{label} ({})", stem_label(t)),
+    let label = match (target, extras.is_empty()) {
+        ("bass", true) => label,
+        (t, _) => {
+            let all: Vec<String> = std::iter::once(t)
+                .chain(extras.iter().copied())
+                .map(stem_label)
+                .collect();
+            format!("{label} ({})", all.join(" + "))
+        }
     };
     Some(Model {
         id,
         label,
         arch,
         target,
-        second,
+        extras,
         path: dir.join(rel),
     })
 }
@@ -140,6 +191,13 @@ pub fn scan(dir: &Path) -> Vec<Model> {
     let rank = |t: &str| STEMS.iter().position(|s| *s == t);
     out.sort_by_key(|m| (rank(m.target), m.id.contains('/'), m.id.clone()));
     out
+}
+
+/// What a file named `name` (no extension) would be, wherever it is: the Android app
+/// asks this for its `.tflite` models.
+#[allow(dead_code)] // the Android core
+pub fn find_name(name: &str) -> Option<Model> {
+    model(Path::new(""), &PathBuf::from(format!("{name}.onnx")))
 }
 
 pub fn find(dir: &Path, id: &str) -> Option<Model> {
@@ -180,33 +238,59 @@ mod tests {
         );
         let m = model(d, Path::new("bsrofo_sw_bass+vocals.onnx")).unwrap();
         assert_eq!(
-            (m.id.as_str(), m.label.as_str(), m.target, m.second),
+            (
+                m.id.as_str(),
+                m.label.as_str(),
+                m.target,
+                m.extras.as_slice()
+            ),
             (
                 "bsrofo_sw_bass+vocals",
                 "BS-RoFormer SW (bass + vocals)",
                 "bass",
-                Some("vocals")
+                &["vocals"][..]
             )
         );
         // the guitar split: the longer suffix wins, and a pair of them is a two-stem model
         let m = model(d, Path::new("bsrofo_sw_lead_guitar.onnx")).unwrap();
         assert_eq!(
-            (m.label.as_str(), m.target, m.second),
-            ("BS-RoFormer SW (lead guitar)", "lead_guitar", None)
+            (m.label.as_str(), m.target, m.extras.len()),
+            ("BS-RoFormer SW (lead guitar)", "lead_guitar", 0)
         );
         let m = model(d, Path::new("bsrofo_sw_lead_guitar+rhythm_guitar.onnx")).unwrap();
         assert_eq!(
-            (m.label.as_str(), m.target, m.second),
+            (m.label.as_str(), m.target, m.extras.as_slice()),
             (
                 "BS-RoFormer SW (lead guitar + rhythm guitar)",
                 "lead_guitar",
-                Some("rhythm_guitar")
+                &["rhythm_guitar"][..]
+            )
+        );
+        let m = model(
+            d,
+            Path::new("bsrofo_sw_bass+vocals+lead_guitar+rhythm_guitar.onnx"),
+        )
+        .unwrap();
+        assert_eq!(
+            (m.label.as_str(), m.target, m.extras.as_slice()),
+            (
+                "BS-RoFormer SW (bass + vocals + lead guitar + rhythm guitar)",
+                "bass",
+                &["vocals", "lead_guitar", "rhythm_guitar"][..]
             )
         );
         assert_eq!(
             model(d, Path::new("bsrofo_sw_guitar.onnx")).unwrap().target,
             "guitar"
         );
+        assert_eq!(m.stem_key(), "bass+vocals+lead_guitar+rhythm_guitar");
+        assert_eq!(
+            stem_key_label(&m.stem_key()),
+            "Bass + vocals + lead guitar + rhythm guitar"
+        );
+        assert_eq!(stem_key_label("vocals"), "Vocals (karaoke)");
+        assert_eq!(stem_key_label("lead_guitar"), "Lead guitar");
+        assert_eq!(stem_key_label("bass+vocals"), "Bass + vocals");
         assert!(model(d, Path::new("scnet_xl_ihf.ckpt")).is_none());
         assert!(model(d, Path::new("other.onnx")).is_none());
     }

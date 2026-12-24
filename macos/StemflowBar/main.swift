@@ -150,28 +150,16 @@ func requestAny(_ line: String) -> Any? {
     return try? JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed])
 }
 
-// MARK: - Stems (as src/models.rs knows them)
+// MARK: - Stems
 
-let stems = ["bass", "bass+vocals", "vocals", "other", "piano", "guitar",
-             "lead_guitar+rhythm_guitar", "lead_guitar", "rhythm_guitar", "drums"]
-let stemLabels = [
-    "bass": "Bass", "bass+vocals": "Bass + vocals", "vocals": "Vocals (karaoke)",
-    "other": "Other (horns, strings…)", "piano": "Piano", "guitar": "Guitar",
-    "lead_guitar+rhythm_guitar": "Lead + rhythm guitar", "lead_guitar": "Lead guitar",
-    "rhythm_guitar": "Rhythm guitar", "drums": "Drums",
-]
+/// Stems a model can play besides its target (src/control.rs MAX_EXTRAS).
+let maxExtras = 3
 
-/// A model's id ends in `_<stem>` (known stems first, longest first, so `_lead_guitar` isn't
-/// taken for `_guitar`), or `_<stem>+<stem>`; anything else is a bass model.
-func stemOf(_ id: String) -> String {
-    if let known = stems.sorted(by: { $0.count > $1.count }).first(where: { id.hasSuffix("_\($0)") }) {
-        return known
-    }
-    if let r = id.range(of: "_[a-z]+\\+[a-z]+$", options: .regularExpression) {
-        return String(id[r].dropFirst())
-    }
-    return "bass"
-}
+/// The Stem picker entry a model is filed under: the daemon sends each model as
+/// [id, label, stem key, stem label] (src/models.rs names the stems; an older daemon sends
+/// only [id, label], and everything is a bass model).
+func stemOf(_ m: [String]) -> String { m.count > 2 ? m[2] : "bass" }
+func stemLabelOf(_ m: [String]) -> String { m.count > 3 ? m[3] : "Bass" }
 
 func cap(_ s: String) -> String { s.prefix(1).uppercased() + s.dropFirst() }
 
@@ -449,7 +437,9 @@ final class Controller: NSObject, NSMenuDelegate, NSPopoverDelegate {
     let titleLabel = lineLabel("Bass isolation", font: .boldSystemFont(ofSize: NSFont.systemFontSize), color: .labelColor)
     let onSwitch = NSSwitch()
     let desc = lineLabel()
-    var one: SliderRow!, boost: SliderRow!, bass: SliderRow!, band: SliderRow!, second: SliderRow!
+    var one: SliderRow!, boost: SliderRow!, bass: SliderRow!, band: SliderRow!
+    /// One slider per stem besides the target (hidden past the model's).
+    var extras: [SliderRow] = []
     var snaps: SnapRow!
     let sep1 = separatorRow()
     let status = lineLabel(font: .systemFont(ofSize: NSFont.smallSystemFontSize - 1), color: .tertiaryLabelColor)
@@ -495,7 +485,7 @@ final class Controller: NSObject, NSMenuDelegate, NSPopoverDelegate {
         boost = SliderRow("Boost") { [unowned self] v in send("set bass \(1 + v * (maxBass - 1))") }
         bass = SliderRow("Bass") { [unowned self] v in send("set bass \(v * maxBass)") }
         band = SliderRow("Band") { [unowned self] v in send("set band \(v)") }
-        second = SliderRow("") { [unowned self] v in send("set second_level \(v)") }
+        extras = (0..<maxExtras).map { i in SliderRow("") { [unowned self] v in send("set stem_level \(i + 1) \(v)") } }
         snaps = SnapRow { [unowned self] name in snap(name) }
 
         let meters = NSMenu()
@@ -744,7 +734,7 @@ final class Controller: NSObject, NSMenuDelegate, NSPopoverDelegate {
         panel.spacing = 4
         panel.edgeInsets = NSEdgeInsets(top: 10, left: 0, bottom: 10, right: 0)
         panel.translatesAutoresizingMaskIntoConstraints = false
-        for v in [inset(head), inset(desc), one!, boost!, bass!, band!, second!, snaps!, sep1, inset(status), loopSep,
+        for v in [inset(head), inset(desc), one!, boost!, bass!] + extras + [band!, snaps!, sep1, inset(status), loopSep,
                   loopSec.box] as [NSView] {
             panel.addArrangedSubview(v)
             v.widthAnchor.constraint(equalTo: panel.widthAnchor).isActive = true
@@ -814,29 +804,36 @@ final class Controller: NSObject, NSMenuDelegate, NSPopoverDelegate {
 
 
     func fillModels(_ models: [[String]], current: String) {
-        if !current.isEmpty { lastModelFor[stemOf(current)] = current }
+        let stemOfId = { (id: String) in models.first { $0[0] == id }.map(stemOf) ?? "bass" }
+        if !current.isEmpty { lastModelFor[stemOfId(current)] = current }
         let loading = (state?["status"] as? String ?? "").hasPrefix("Loading")
         let shown = loading && pending != nil ? pending! : current
         let key = "\(models)|\(shown)|\(loading)"
         if key == modelsKey { return }
         modelsKey = key
-        let stem = stemOf(shown)
+        let stem = stemOfId(shown)
         // no "· loading…" in the titles: the panel's status line already says it, and
         // a title that changes re-lays the open menu
         let tail = ""
 
         let sm = stemsItem.submenu!
         sm.removeAllItems()
-        for s in stems where models.contains(where: { stemOf($0[0]) == s }) {
-            let i = ClosureItem(stemLabels[s]!) { if s != stem { Controller.shared.setStem(s, models) } }
+        // the daemon's order, each stem key once
+        var seen: [String: String] = [:], keys: [String] = []
+        for m in models where seen[stemOf(m)] == nil {
+            seen[stemOf(m)] = stemLabelOf(m)
+            keys.append(stemOf(m))
+        }
+        for s in keys {
+            let i = ClosureItem(seen[s]!) { if s != stem { Controller.shared.setStem(s, models) } }
             i.state = s == stem ? .on : .off
             sm.addItem(i)
         }
-        stemsItem.title = "Stem: \(stemLabels[stem] ?? stem)\(tail)"
+        stemsItem.title = "Stem: \(seen[stem] ?? stem)\(tail)"
 
         let mm = modelsItem.submenu!
         mm.removeAllItems()
-        for m in models where stemOf(m[0]) == stem {
+        for m in models where stemOf(m) == stem {
             let id = m[0]
             let i = ClosureItem(m[1]) { Controller.shared.setModel(id) }
             i.state = id == shown ? .on : .off
@@ -848,7 +845,7 @@ final class Controller: NSObject, NSMenuDelegate, NSPopoverDelegate {
 
     func setStem(_ stem: String, _ models: [[String]]) {
         let known = { (id: String?) in id != nil && models.contains { $0[0] == id } }
-        let id = known(lastModelFor[stem]) ? lastModelFor[stem]! : models.first { stemOf($0[0]) == stem }?[0]
+        let id = known(lastModelFor[stem]) ? lastModelFor[stem]! : models.first { stemOf($0) == stem }?[0]
         if let id { setModel(id) } else { hud.show("No \(stem) model in the models folder", level: nil) }
     }
 
@@ -865,7 +862,7 @@ final class Controller: NSObject, NSMenuDelegate, NSPopoverDelegate {
         expItem.state = exp ? .on : .off
         advItem.state = adv ? .on : .off
         defer { fit() }
-        let rows: [NSView] = [one, boost, bass, band, second, snaps, sep1, status.superview!]
+        let rows: [NSView] = [one, boost, bass, band] + extras + [snaps, sep1, status.superview!]
         for r in rows { r.isHidden = !on }
         for i in [modelsItem, stemsItem, clickItem, beatOpts] { i.isHidden = !on }
         loopSep.isHidden = !on || loopSec.box.isHidden
@@ -888,18 +885,27 @@ final class Controller: NSObject, NSMenuDelegate, NSPopoverDelegate {
         let over = s["overruns"] as? Int ?? 0
         button?.image = statusIcon(tint: over > 0 ? clefWarn : clefOn)
 
-        let secondStem = s["second"] as? String ?? ""
-        let three = !secondStem.isEmpty
+        // the model's stems besides the target, and their levels (older daemons: second only)
+        let stemPairs = (s["stems"] as? [[String]]) ?? []
+        var extraStems = stemPairs.dropFirst().map { $0[0] }
+        var extraLevels = ((s["stem_levels"] as? [Double]) ?? []).dropFirst().map { $0 }
+        if stemPairs.isEmpty, let sec = s["second"] as? String, !sec.isEmpty {
+            extraStems = [sec]
+            extraLevels = [s["second_level"] as? Double ?? 1]
+        }
+        let three = !extraStems.isEmpty
+        let name = { (x: String) in x.replacingOccurrences(of: "_", with: " ") }
         one.isHidden = adv || three
         boost.isHidden = adv || three
         bass.isHidden = !(adv || three)
         band.isHidden = !(adv || three)
-        second.isHidden = !three
+        for (i, row) in extras.enumerated() { row.isHidden = i >= extraStems.count }
         snaps.buttons["novocals"]?.isHidden = !three
 
         let t = s["target"] as? String ?? "bass"
         let T = cap(t)
-        titleLabel.stringValue = three ? "\(T) + \(secondStem) isolation" : "\(T) isolation\(t == "vocals" ? " (karaoke)" : "")"
+        titleLabel.stringValue = three ? "\(([T] + extraStems.map(name)).joined(separator: " + ")) isolation"
+            : "\(T) isolation\(t == "vocals" ? " (karaoke)" : "")"
         bass.label.stringValue = T
         snaps.buttons["solo"]?.title = "\(T) solo"
         snaps.buttons["nobass"]?.title = "No \(t)"
@@ -914,11 +920,15 @@ final class Controller: NSObject, NSMenuDelegate, NSPopoverDelegate {
         boost.set(max(0, b - 1) / (maxBass - 1), b > 1 ? "+\(Int(((b - 1) * 100).rounded()))%" : "off")
         bass.set(b / maxBass, "\(Int((b * 100).rounded()))%")
         band.set(bd, "\(Int((bd * 100).rounded()))%")
+        for (i, e) in extraStems.enumerated() where i < extras.count {
+            extras[i].label.stringValue = cap(name(e))
+            let lv = i < extraLevels.count ? extraLevels[i] : 1
+            extras[i].set(lv, "\(Int((lv * 100).rounded()))%")
+        }
         if three {
-            second.label.stringValue = cap(secondStem)
-            let lv = s["second_level"] as? Double ?? 1
-            second.set(lv, "\(Int((lv * 100).rounded()))%")
-            snaps.buttons["novocals"]?.title = "No \(secondStem)"
+            // "No vocals" takes the vocals out wherever they are, else the first extra
+            let out = extraStems.contains("vocals") ? "vocals" : extraStems[0]
+            snaps.buttons["novocals"]?.title = "No \(name(out))"
         }
 
         let app = s["app"] as? String ?? ""
