@@ -30,12 +30,35 @@ pub struct Model {
 }
 
 /// The stems a model can target, in menu order. "other" is what's left once the
-/// rest are taken out: in a jazz combo, the horns.
-pub const STEMS: [&str; 6] = ["bass", "vocals", "other", "piano", "guitar", "drums"];
+/// rest are taken out: in a jazz combo, the horns. "lead_guitar" and "rhythm_guitar" split
+/// the guitar (a fine-tune of SW: tools/export_bsrofo.py --finetune).
+pub const STEMS: [&str; 8] = [
+    "bass",
+    "vocals",
+    "other",
+    "piano",
+    "guitar",
+    "lead_guitar",
+    "rhythm_guitar",
+    "drums",
+];
+
+/// `STEMS`, longest first: a file's suffix is matched against these, so `_lead_guitar` is
+/// not taken for `_guitar`.
+fn by_length() -> Vec<&'static str> {
+    let mut v = STEMS.to_vec();
+    v.sort_by_key(|s| std::cmp::Reverse(s.len()));
+    v
+}
+
+/// A stem as the menu shows it ("lead guitar").
+pub fn stem_label(stem: &str) -> String {
+    stem.replace('_', " ")
+}
 
 /// `name` without a `+<stem>` suffix, and that stem.
 fn split_second(name: &str) -> (&str, Option<&'static str>) {
-    STEMS
+    by_length()
         .into_iter()
         .find_map(|t| Some((name.strip_suffix(t)?.strip_suffix('+')?, Some(t))))
         .unwrap_or((name, None))
@@ -53,7 +76,7 @@ fn classify(stem: &str) -> Option<(Arch, &'static str, &'static str)> {
     } else {
         return None;
     };
-    let target = STEMS
+    let target = by_length()
         .into_iter()
         .find(|t| stem.strip_suffix(t).is_some_and(|s| s.ends_with('_')))
         .unwrap_or("bass");
@@ -76,9 +99,9 @@ fn model(dir: &Path, rel: &Path) -> Option<Model> {
         None => name.to_string(),
     };
     let label = match (target, second) {
-        (t, Some(s)) => format!("{label} ({t} + {s})"),
+        (t, Some(s)) => format!("{label} ({} + {})", stem_label(t), stem_label(s)),
         ("bass", None) => label,
-        (t, None) => format!("{label} ({t})"),
+        (t, None) => format!("{label} ({})", stem_label(t)),
     };
     Some(Model {
         id,
@@ -164,6 +187,25 @@ mod tests {
                 "bass",
                 Some("vocals")
             )
+        );
+        // the guitar split: the longer suffix wins, and a pair of them is a two-stem model
+        let m = model(d, Path::new("bsrofo_sw_lead_guitar.onnx")).unwrap();
+        assert_eq!(
+            (m.label.as_str(), m.target, m.second),
+            ("BS-RoFormer SW (lead guitar)", "lead_guitar", None)
+        );
+        let m = model(d, Path::new("bsrofo_sw_lead_guitar+rhythm_guitar.onnx")).unwrap();
+        assert_eq!(
+            (m.label.as_str(), m.target, m.second),
+            (
+                "BS-RoFormer SW (lead guitar + rhythm guitar)",
+                "lead_guitar",
+                Some("rhythm_guitar")
+            )
+        );
+        assert_eq!(
+            model(d, Path::new("bsrofo_sw_guitar.onnx")).unwrap().target,
+            "guitar"
         );
         assert!(model(d, Path::new("scnet_xl_ihf.ckpt")).is_none());
         assert!(model(d, Path::new("other.onnx")).is_none());
