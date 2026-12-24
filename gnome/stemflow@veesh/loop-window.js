@@ -618,7 +618,7 @@ class LoopWindow {
     }
 }
 
-GLib.set_prgname(APP_ID);
+GLib.set_prgname('stemflow loop'); // (what the top bar calls it)
 GLib.set_application_name('stemflow loop');
 const app = new Gtk.Application({ application_id: APP_ID });
 const quit = new Gio.SimpleAction({ name: 'quit' });
