@@ -735,12 +735,14 @@ func misfits(_ v: NSView, in name: String) -> [String] {
         if let b = s as? PlumButton, !b.flat, b.bounds.width + 0.5 < b.intrinsicContentSize.width {
             out.append("\(what) is cut short: \(b.bounds.width) of \(b.intrinsicContentSize.width)")
         }
-        // (rounding aside; a scroll view's contents may be longer than it)
-        if !(v is NSClipView) && !(v is NSControl) && !v.bounds.insetBy(dx: -2, dy: -2).contains(s.frame) {
-            out.append("\(what) sticks out: \(s.frame) in \(v.bounds)")
+        // (rounding aside; a scroll view's contents may be longer than it, and a control's
+        // frame has room for its shadow, outside the rectangle it's laid out by)
+        let frame = s.alignmentRect(forFrame: s.frame)
+        if !(v is NSClipView) && !v.bounds.insetBy(dx: -2, dy: -4).contains(frame) {
+            out.append("\(what) sticks out: \(frame) in \(v.bounds)")
         }
         if s is LevelBar && s.bounds.width < 190 { out.append("\(what) is narrow: \(s.bounds.width)") }
-        out += misfits(s, in: name)
+        if !(s is NSControl) { out += misfits(s, in: name) } // (AppKit's own parts)
     }
     return out
 }
@@ -782,6 +784,11 @@ func snapshot(_ dir: String, _ demo: String) throws -> Bool {
         loop.render(s["loop"] as? [String: Any])
         if scene == "looping" { loop.view.pic = LoopPic(j["view"] as? [String: Any]) }
         try save(loop.root, NSSize(width: 830, height: 440), "loop-\(scene)")
+        let at = loop.lineViews.filter { !$0.isHidden }.map { l -> String in
+            let r = l.convert(l.bounds, to: loop.root)
+            return "\(Int(r.minY))+\(Int(r.height))"
+        }
+        print("::notice title=loop-\(scene) lines (from the bottom)::\(at.joined(separator: " "))")
         if scene == "looping" { try save(loop.bars, nil, "bars") }
     }
     let off = MixView { _ in }

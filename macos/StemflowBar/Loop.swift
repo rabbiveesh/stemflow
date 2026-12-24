@@ -528,6 +528,9 @@ final class LoopSection: NSObject {
         root.addSubview(sideBox)
         sideBox.addSubview(side)
         root.addSubview(away)
+        // the loop view takes the window's extra height (`render`)
+        body.distribution = .fill
+        main.setHuggingPriority(.init(1), for: .vertical)
         for v in [top, hint, main] { v.widthAnchor.constraint(equalTo: body.widthAnchor).isActive = true }
         NSLayoutConstraint.activate([
             body.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 16),
@@ -608,6 +611,8 @@ final class LoopSection: NSObject {
         }
         for l in lineViews { l.isHidden = l.arrangedSubviews.allSatisfy { $0.isHidden } }
         if !hasLoop { view.pic = nil }
+        // without a loop to draw, the rows stay together at the top
+        main.distribution = hasLoop ? .fill : .gravityAreas
     }
 
     private func build(_ rowsJ: [[String: Any]], _ sig: String) {
@@ -650,6 +655,12 @@ final class LoopSection: NSObject {
                 // choices as wide as they are; the rest share what's left
                 row.setContentHuggingPriority(id == "units" ? .required : .defaultLow, for: .horizontal)
                 lineViews[n].addArrangedSubview(row)
+                if id == "view" {
+                    lineViews[n].setHuggingPriority(.init(1), for: .vertical)
+                    for v in [row, view] {
+                        v.heightAnchor.constraint(equalTo: lineViews[n].heightAnchor).isActive = true
+                    }
+                }
             case .setup, .title, nil: wide(row, main)
             }
             return (row, ws)
