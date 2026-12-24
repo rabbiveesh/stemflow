@@ -726,10 +726,29 @@ final class Controller: NSObject, NSMenuDelegate, NSPopoverDelegate, NSWindowDel
 // MARK: - Pictures of the UI (CI, and for looking at a change without audio or models)
 
 /// `Stemflow --snapshot <dir> <ui-demo.json>`: the panel and the loop window drawn from
-/// tools/ui-demo.json (kept current by `cargo test`), as PNGs.
-func snapshot(_ dir: String, _ demo: String) throws {
+/// tools/ui-demo.json (kept current by `cargo test`), as PNGs. What doesn't fit fails it
+/// (as a GitHub annotation, so it shows on the pull request).
+func misfits(_ v: NSView, in name: String) -> [String] {
+    var out: [String] = []
+    for s in v.subviews where !s.isHidden {
+        let what = "\(name): \(type(of: s)) \((s as? NSButton)?.title ?? (s as? NSTextField)?.stringValue ?? "")"
+        if let b = s as? PlumButton, !b.flat, b.bounds.width + 0.5 < b.intrinsicContentSize.width {
+            out.append("\(what) is cut short: \(b.bounds.width) of \(b.intrinsicContentSize.width)")
+        }
+        // (rounding aside; a scroll view's contents may be longer than it)
+        if !(v is NSClipView) && !(v is NSControl) && !v.bounds.insetBy(dx: -2, dy: -2).contains(s.frame) {
+            out.append("\(what) sticks out: \(s.frame) in \(v.bounds)")
+        }
+        if s is LevelBar && s.bounds.width < 190 { out.append("\(what) is narrow: \(s.bounds.width)") }
+        out += misfits(s, in: name)
+    }
+    return out
+}
+
+func snapshot(_ dir: String, _ demo: String) throws -> Bool {
     let data = try Data(contentsOf: URL(fileURLWithPath: demo))
     let j = try JSONSerialization.jsonObject(with: data) as? [String: Any] ?? [:]
+    var fits = true
     let save = { (v: NSView, size: NSSize?, name: String) throws in
         let w = NSWindow(contentRect: NSRect(origin: .zero, size: size ?? NSSize(width: MixView.width, height: 100)),
                          styleMask: [.borderless], backing: .buffered, defer: false)
@@ -740,7 +759,16 @@ func snapshot(_ dir: String, _ demo: String) throws {
         v.layoutSubtreeIfNeeded()
         guard let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds) else { return }
         v.cacheDisplay(in: v.bounds, to: rep)
-        print(name, Int(v.bounds.width), "x", Int(v.bounds.height), v.hasAmbiguousLayout ? "AMBIGUOUS" : "")
+        print("::notice title=\(name)::\(Int(v.bounds.width)) x \(Int(v.bounds.height))",
+              "(needs \(Int(v.fittingSize.width)) x \(Int(v.fittingSize.height)))")
+        for m in misfits(v, in: name) {
+            print("::error::\(m)")
+            fits = false
+        }
+        if size == nil && v is MixView && v.bounds.height > 360 {
+            print("::error::\(name) is \(v.bounds.height) tall: the panel is meant to be small")
+            fits = false
+        }
         try rep.representation(using: .png, properties: [:])?
             .write(to: URL(fileURLWithPath: dir).appendingPathComponent(name + ".png"))
     }
@@ -760,6 +788,7 @@ func snapshot(_ dir: String, _ demo: String) throws {
     off.clef.image = statusIcon(tint: Plum.soft, alpha: 0.6)
     off.off("Off: press the clef to start")
     try save(off, nil, "mix-off")
+    return fits
 }
 
 // MARK: - main
@@ -768,8 +797,7 @@ let app = NSApplication.shared
 app.setActivationPolicy(.accessory)
 if CommandLine.arguments.count == 4, CommandLine.arguments[1] == "--snapshot" {
     do {
-        try snapshot(CommandLine.arguments[2], CommandLine.arguments[3])
-        exit(0)
+        exit(try snapshot(CommandLine.arguments[2], CommandLine.arguments[3]) ? 0 : 1)
     } catch {
         fputs("snapshot: \(error)\n", stderr)
         exit(1)
