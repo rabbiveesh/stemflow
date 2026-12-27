@@ -1115,7 +1115,9 @@ mod tests {
         let (states, marks) = (panel::demo::states(), panel::demo::marks());
         let (live, looping) = (&states[1], &states[5]);
         // the loop drawn: 4 bars of 4 with a bar either side, from its beat 10 to 26
-        let beats: Vec<_> = (0..25).map(|k| (k * 100, k % 4 == 0, k + 6)).collect();
+        let beats: Vec<_> = (0..25)
+            .map(|k| (k * 100, (k % 4 == 0) as u8, k + 6))
+            .collect();
         let peaks: Vec<f32> = (0..240)
             .map(|k| {
                 let t = k as f32 / 10.0;

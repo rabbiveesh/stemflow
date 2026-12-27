@@ -1,3 +1,10 @@
+# The Windows tray app (tray/) shares the lock file and target folder; `cargo build` at the
+# root still builds stemflow alone.
+[workspace]
+members = ["tray"]
+default-members = ["."]
+exclude = ["android"]
+
 [package]
 name = "stemflow"
 version = "0.1.0"
