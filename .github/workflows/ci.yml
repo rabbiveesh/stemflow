@@ -113,6 +113,11 @@ jobs:
           mkdir -p ui
           swiftc -o ui/Stemflow macos/StemflowBar/*.swift
           ui/Stemflow --snapshot ui tools/ui-demo.json
+          cp gnome/stemflow@veesh/icons/stemflow-{clef-symbolic,accents}.svg ui/
+          ui/Stemflow --icon ui/Stemflow.iconset
+          iconutil -c icns -o ui/Stemflow.icns ui/Stemflow.iconset
+          cp ui/Stemflow.iconset/icon_512x512@2x.png ui/dock-icon.png
+          cp ui/Stemflow.iconset/icon_32x32.png ui/dock-icon-small.png
       - uses: actions/upload-artifact@v6
         if: always()
         with:

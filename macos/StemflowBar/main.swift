@@ -1,5 +1,6 @@
-// stemflow — menu bar control for macOS, the counterpart of the GNOME extension
-// (gnome/stemflow@veesh/extension.js).
+// stemflow — the macOS app, the counterpart of the GNOME extension
+// (gnome/stemflow@veesh/extension.js): the clef in the menu bar for the mixer, and a Dock
+// icon that brings the loop window forward.
 //
 // Talks to `stemflow live` over its control socket (src/socket.rs) and starts / stops
 // it as a child process, the way the extension uses the systemd user unit. All the
@@ -567,13 +568,7 @@ final class Controller: NSObject, NSMenuDelegate, NSPopoverDelegate, NSWindowDel
         sync()
     }
 
-    func quit() {
-        if let c = child, c.isRunning {
-            c.interrupt()
-            c.waitUntilExit()
-        }
-        NSApp.terminate(nil)
-    }
+    func quit() { NSApp.terminate(nil) } // stops stemflow on the way: applicationWillTerminate
 
     // MARK: the panel and the loop window
 
@@ -640,8 +635,8 @@ final class Controller: NSObject, NSMenuDelegate, NSPopoverDelegate, NSWindowDel
     func popoverDidClose(_ notification: Notification) { menuOpen = false }
 
     func makeLoopWindow() -> NSWindow {
-        let w = LoopNSWindow(contentRect: NSRect(x: 0, y: 0, width: 830, height: 440),
-                             styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: true)
+        let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 830, height: 440),
+                         styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: true)
         w.appearance = NSAppearance(named: .darkAqua)
         w.backgroundColor = Plum.ground
         w.titlebarAppearsTransparent = true
@@ -656,10 +651,15 @@ final class Controller: NSObject, NSMenuDelegate, NSPopoverDelegate, NSWindowDel
     }
 
     func toggleLoopWindow() {
-        if loopOpen { return loopWindow.close() }
+        if loopOpen { loopWindow.close() } else { showLoopWindow() }
+    }
+
+    /// Open it, or bring it back from behind other windows, the Dock or ⌘H.
+    func showLoopWindow() {
         loopOpen = true
         popover.performClose(nil)
         NSApp.activate(ignoringOtherApps: true)
+        if loopWindow.isMiniaturized { loopWindow.deminiaturize(nil) }
         loopWindow.makeKeyAndOrderFront(nil)
         loadLoop()
         sync(mixer: true)
@@ -718,6 +718,120 @@ final class Controller: NSObject, NSMenuDelegate, NSPopoverDelegate, NSWindowDel
             return mix.off("This stemflow is older than its menu: cargo build --release, then switch it off and on")
         }
         mix.render(p) { statusIcon(tint: $0 ? Plum.warn : Plum.water) }
+    }
+}
+
+// MARK: - The Dock icon and the app's menus
+
+extension Controller: NSApplicationDelegate {
+    /// Opened by hand, the app shows its window; started at login, only its icons.
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        let how = NSAppleEventManager.shared().currentAppleEvent?.paramDescriptor(forKeyword: AEKeyword(keyAEPropData))
+        if how?.enumCodeValue != OSType(keyAELaunchedAsLogInItem) { showLoopWindow() }
+    }
+
+    /// A click on the Dock icon.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
+        showLoopWindow()
+        return false
+    }
+
+    /// The Dock icon's right-click menu (macOS adds Quit).
+    func applicationDockMenu(_ sender: NSApplication) -> NSMenu? {
+        let m = NSMenu()
+        m.addItem(ClosureItem(isOnOrStarting ? "Stop stemflow" : "Start stemflow") { [unowned self] in
+            setRunning(!isOnOrStarting)
+        })
+        return m
+    }
+
+    /// However it's quit (⌘Q, the Dock, the gear, logging out), stemflow stops with it and
+    /// hands the app back to the speakers.
+    func applicationWillTerminate(_ notification: Notification) {
+        wantRunning = false
+        if let c = child, c.isRunning {
+            c.interrupt()
+            c.waitUntilExit()
+        }
+    }
+
+    /// The menus an app in the Dock is expected to have. Edit makes ⌘C and ⌘V work in the
+    /// text fields.
+    func mainMenu() -> NSMenu {
+        let bar = NSMenu()
+        func menu(_ title: String, _ items: [NSMenuItem]) -> NSMenu {
+            let m = NSMenu(title: title)
+            items.forEach(m.addItem)
+            let i = NSMenuItem()
+            i.submenu = m
+            bar.addItem(i)
+            return m
+        }
+        func item(_ title: String, _ action: Selector, _ key: String = "",
+                  _ mods: NSEvent.ModifierFlags = .command) -> NSMenuItem {
+            let i = NSMenuItem(title: title, action: action, keyEquivalent: key)
+            i.keyEquivalentModifierMask = mods
+            return i
+        }
+        _ = menu("Stemflow", [
+            item("About Stemflow", #selector(NSApplication.orderFrontStandardAboutPanel(_:))),
+            .separator(),
+            item("Hide Stemflow", #selector(NSApplication.hide(_:)), "h"),
+            item("Hide Others", #selector(NSApplication.hideOtherApplications(_:)), "h", [.command, .option]),
+            item("Show All", #selector(NSApplication.unhideAllApplications(_:))),
+            .separator(),
+            item("Quit Stemflow", #selector(NSApplication.terminate(_:)), "q"),
+        ])
+        _ = menu("Edit", [
+            item("Undo", Selector(("undo:")), "z"),
+            item("Redo", Selector(("redo:")), "z", [.command, .shift]),
+            .separator(),
+            item("Cut", #selector(NSText.cut(_:)), "x"),
+            item("Copy", #selector(NSText.copy(_:)), "c"),
+            item("Paste", #selector(NSText.paste(_:)), "v"),
+            item("Select All", #selector(NSText.selectAll(_:)), "a"),
+        ])
+        NSApp.windowsMenu = menu("Window", [
+            ClosureItem("Show the loop window") { [unowned self] in showLoopWindow() },
+            .separator(),
+            item("Close", #selector(NSWindow.performClose(_:)), "w"),
+            item("Minimize", #selector(NSWindow.performMiniaturize(_:)), "m"),
+            item("Zoom", #selector(NSWindow.performZoom(_:))),
+        ])
+        return bar
+    }
+}
+
+/// `Stemflow --icon <Stemflow.iconset>`: the Dock icon, for iconutil (macos/install.sh). The
+/// logo on the brand's plum, like the phone's, in the shape and margins of Apple's icon grid.
+func drawIcon(_ dir: String) throws {
+    guard let clef = clefImage, let accents = accentsImage else { throw CocoaError(.fileNoSuchFile) }
+    try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+    for (points, scale) in [16, 32, 128, 256, 512].flatMap({ [($0, 1), ($0, 2)] }) {
+        let px = points * scale
+        guard let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: px, pixelsHigh: px, bitsPerSample: 8,
+                                         samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                                         colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0),
+            let ctx = NSGraphicsContext(bitmapImageRep: rep) else { throw CocoaError(.fileWriteUnknown) }
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = ctx
+        let u = CGFloat(px) / 1024
+        let tile = NSRect(x: 100 * u, y: 100 * u, width: 824 * u, height: 824 * u)
+        let shape = NSBezierPath(roundedRect: tile, xRadius: 185 * u, yRadius: 185 * u)
+        NSGradient(starting: Plum.button, ending: Plum.ground)?.draw(in: shape, angle: -90)
+        let logo = NSRect(x: 212 * u, y: 212 * u, width: 600 * u, height: 600 * u)
+        let tinted = NSImage(size: logo.size, flipped: false) { r in
+            clef.draw(in: r)
+            Plum.water.set()
+            r.fill(using: .sourceAtop)
+            return true
+        }
+        tinted.draw(in: logo)
+        accents.draw(in: logo)
+        NSGraphicsContext.restoreGraphicsState()
+        let name = "icon_\(points)x\(points)\(scale == 2 ? "@2x" : "").png"
+        try rep.representation(using: .png, properties: [:])?
+            .write(to: URL(fileURLWithPath: dir).appendingPathComponent(name))
     }
 }
 
@@ -799,7 +913,16 @@ func snapshot(_ dir: String, _ demo: String) throws -> Bool {
 // MARK: - main
 
 let app = NSApplication.shared
-app.setActivationPolicy(.accessory)
+app.setActivationPolicy(.accessory) // while it only draws pictures: no Dock icon
+if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--icon" {
+    do {
+        try drawIcon(CommandLine.arguments[2])
+        exit(0)
+    } catch {
+        fputs("icon: \(error)\n", stderr)
+        exit(1)
+    }
+}
 if CommandLine.arguments.count == 4, CommandLine.arguments[1] == "--snapshot" {
     do {
         exit(try snapshot(CommandLine.arguments[2], CommandLine.arguments[3]) ? 0 : 1)
@@ -808,6 +931,9 @@ if CommandLine.arguments.count == 4, CommandLine.arguments[1] == "--snapshot" {
         exit(1)
     }
 }
+app.setActivationPolicy(.regular)
+app.delegate = Controller.shared
+app.mainMenu = Controller.shared.mainMenu()
 Controller.shared.setup()
 signal(SIGINT) { _ in DispatchQueue.main.async { Controller.shared.quit() } }
 app.run()

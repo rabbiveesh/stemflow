@@ -290,7 +290,7 @@ cargo build --release
 - On macOS, `live` defaults to `--device coreml`, and to BS-RoFormer when its package
   for the window is there, else `--sep demucs`.
 
-### Menu bar app
+### The app
 
 ```bash
 cargo build --release
@@ -300,7 +300,9 @@ macos/install.sh            # builds ~/Applications/Stemflow.app and opens it (-
 The same mixer and loop window as on GNOME; the clef in the panel starts and stops
 stemflow, and the model, mono and beat click are behind the gear. It starts `stemflow live` itself (flags from
 `STEMFLOW_ARGS` in `~/.config/stemflow/env`, log in `~/Library/Logs/stemflow.log`), so
-the recording permission is asked for "Stemflow". Scrolling on the icon moves the mix.
+the recording permission is asked for "Stemflow". It's in the Dock and ⌘-Tab too:
+clicking the Dock icon opens the loop window or brings it in front of your other windows,
+and right-clicking it starts or stops stemflow. Scrolling on the icon moves the mix.
 Hotkeys use ⌃⌥ where GNOME uses Super (⌘[ and ⌘] are Back and Forward in Mac apps):
 
 | key | |
