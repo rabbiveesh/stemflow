@@ -334,6 +334,39 @@ impl Player {
         })
     }
 
+    /// Pause or play it, and wait until it has: Spotify says yes before it does either,
+    /// and loses a play that comes while it's still pausing.
+    fn set_playing(&self, on: bool) -> bool {
+        let (what, want) = if on {
+            ("play", smtc::Status::Playing)
+        } else {
+            ("pause", smtc::Status::Paused)
+        };
+        for _ in 0..3 {
+            let sent = self.ask(what, |s| {
+                if on {
+                    s.TryPlayAsync()
+                } else {
+                    s.TryPauseAsync()
+                }
+            });
+            if !sent {
+                return false;
+            }
+            for _ in 0..10 {
+                let now = self
+                    .session()
+                    .and_then(|s| s.map(|s| s.GetPlaybackInfo()?.PlaybackStatus()).transpose());
+                if now.is_ok_and(|n| n == Some(want)) {
+                    return true;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+        }
+        eprintln!("stemflow: {} didn't {what} when asked", self.needle);
+        false
+    }
+
     fn now_playing(&self) -> windows_core::Result<Option<Now>> {
         let Some(s) = self.session()? else {
             return Ok(None);
@@ -394,10 +427,10 @@ fn ms_since(then: i64, now: std::time::SystemTime) -> i64 {
 #[cfg(windows)]
 impl Source for Player {
     fn pause(&self) -> bool {
-        self.ask("pause", |s| s.TryPauseAsync())
+        self.set_playing(false)
     }
     fn play(&self) -> bool {
-        self.ask("play", |s| s.TryPlayAsync())
+        self.set_playing(true)
     }
     fn now(&self) -> Option<Now> {
         self.now_playing().ok()?
