@@ -108,7 +108,11 @@ object Native {
     @JvmStatic external fun panelIdle(
         dir: String, meter: Int, feel: Float, speed: Float, semis: Float, keepPitch: Boolean, click: Boolean, stemsOnly: Boolean,
     ): String
-    /** A panel line that needs no deck (rename, delete a bookmark): null, or why not. */
+    /** The message for a panel's "loop share ..." line (src/share.rs), or null. */
+    @JvmStatic external fun shareText(dir: String, line: String): String?
+    /** Sync the saved loops with the devices paired with while `active`, as `name` to them. */
+    @JvmStatic external fun syncActive(dir: String, name: String, active: Boolean)
+    /** A panel line that needs no deck (rename, delete a bookmark, pair): null, or why not. */
     @JvmStatic external fun idleCommand(dir: String, line: String): String?
     /** Buffer frame `frame` is what the player is at now. */
     @JvmStatic external fun deckInput(h: Long, frame: Long)

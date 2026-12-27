@@ -317,6 +317,7 @@ class CaptureService : Service() {
         }
         registerReceiver(commands, IntentFilter(CMD), Context.RECEIVER_EXPORTED)
         running = true
+        Loops.sync(this)
         tileChanged()
         thread(name = "stemflow-worker") { work() }
         return START_NOT_STICKY
@@ -942,6 +943,7 @@ class CaptureService : Service() {
         }))
         pendingRecall = 0L
         running = false
+        Loops.sync(this)
         val error = status.contains("failed") || status.startsWith("No model") || status.contains("disconnected")
         if (!error) status = "Off"
         try { unregisterReceiver(commands) } catch (_: Exception) {}

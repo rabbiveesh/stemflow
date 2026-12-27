@@ -32,6 +32,8 @@ cat > "$app/Contents/Info.plist" <<EOF
 	<string>stemflow listens to the app you pick (Spotify by default) to separate its stems as it plays.</string>
 	<key>NSAppleEventsUsageDescription</key>
 	<string>stemflow pauses Spotify or Music while a loop plays, so going live again carries on from the loop.</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>stemflow keeps your saved loops the same on the devices you pair, over your Wi-Fi.</string>
 	<key>StemflowRoot</key><string>$root</string>
 </dict>
 </plist>

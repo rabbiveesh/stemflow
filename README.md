@@ -179,6 +179,13 @@ you play), or Android's Loops tab:
     the Android app's format), and **Bookmarks** lists them by song, with search:
     pick one to go back there (the player seeks a few seconds before it and the loop
     comes back with its bars), or rename or delete it.
+  - **Show code** on one device and **Enter code…** on the other pair them, once (the
+    phone can scan it instead: **Scan a computer's code**); after that the saved loops are the same on both whenever stemflow is open on the same
+    Wi-Fi: saved, renamed and deleted loops all follow. See [Loops on your other
+    devices](#loops-on-your-other-devices).
+  - The copy button by a loop (on the phone, hold it and pick **Share**) gives a message with a code in it, to text to
+    yourself or a friend; **Paste code…** takes the whole message. **Share all** puts
+    every loop in one.
 - **Stems only when looping** plays the plain mix while live and separates only
   what you loop, to save power.
 
@@ -192,12 +199,29 @@ The same commands go over the socket (`loop 4`, `loop live`, `loop top`,
 `loop move <start beats> <end beats>`, `loop unit beat|bar|phrase`, `loop edges <a> <b>`,
 `loop bar1 <beat>`, `loop meter 3`, `loop feel 0.5`, `loop speed 0.75`, `loop pitch -2`,
 `loop keep_pitch off`, `loop click on`, `loop repair`, `loop save <name>`,
-`loop recall <created>`, `loop playpause`, `loop stems_only on`; `loop view <bins>`
-returns the loop for drawing, `loop panel` the panel) and D-Bus (`Loop`, `LoopView`,
+`loop recall <created>`, `loop pair`, `loop join <code>`, `loop unpair`, `loop paste <message>`, `loop playpause`, `loop stems_only on`; `loop view <bins>`
+returns the loop for drawing, `loop panel` the panel, `loop share <created>|all` the
+message) and D-Bus (`Loop`, `LoopView`,
 `LoopPanel`, with the state as JSON in `LoopState`).
 
+#### Loops on your other devices
+
+`src/sync.rs` keeps the bookmarks of paired devices (phone, Mac, Linux) the same,
+straight between them over the local network, encrypted; there's no server or account.
+
+- It's on the network only while a code is shown or something is paired. macOS asks
+  once whether Stemflow may find devices on the local network: allow it. A firewall
+  needs UDP and TCP port 47815 open.
+- Players and capture run a little early or late, each device its own way. The first
+  time a loop from another device is played, stemflow finds its beats in what it hears
+  and keeps the difference on this device (`hereMs`), so it lands on the beat.
+- The later change wins when a loop was changed on both. Deleted loops are remembered in
+  `bookmarks-gone.json`, so they don't come back; the pairings are in `sync.json`.
+- A loop plays when this device's player has the song: Spotify's tracks have the same id
+  everywhere.
+
 The loop panel is declared once, in `src/loopdeck/panel.rs`: rows of items (text,
-button, switch, choice, nudge, slider, loop view, bookmarks) that send `loop ...`
+button, switch, choice, nudge, slider, loop view, share, bookmarks) that send `loop ...`
 lines, which parse into one `Command` enum. The Mac and GNOME loop windows and the Android
 app's Loops and Bookmarks tabs only draw what the panel says, and the Android app runs
 the same deck through JNI (`android/core/src/deck.rs`). A test fails if a command has

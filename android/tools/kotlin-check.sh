@@ -52,8 +52,35 @@ trap 'rm -rf "$out"' EXIT
   done
   echo "}"
 } > "$out/R.kt"
+# Google's code scanner isn't on Maven Central: the few names the app uses of it
+mkdir -p "$out/gms"
+cat > "$out/gms/Scanner.kt" <<'EOF'
+package com.google.mlkit.vision.codescanner
+import com.google.mlkit.vision.barcode.common.Barcode
+class GmsBarcodeScannerOptions {
+  class Builder {
+    fun setBarcodeFormats(format: Int, vararg more: Int): Builder = this
+    fun build() = GmsBarcodeScannerOptions()
+  }
+}
+class Task<T> {
+  fun addOnSuccessListener(f: (T) -> Unit): Task<T> = this
+  fun addOnFailureListener(f: (Exception) -> Unit): Task<T> = this
+}
+class GmsBarcodeScanner { fun startScan() = Task<Barcode>() }
+object GmsBarcodeScanning {
+  fun getClient(c: android.content.Context, o: GmsBarcodeScannerOptions) = GmsBarcodeScanner()
+}
+EOF
+cat > "$out/gms/Barcode.kt" <<'EOF'
+package com.google.mlkit.vision.barcode.common
+class Barcode {
+  val rawValue: String? = null
+  companion object { const val FORMAT_QR_CODE = 256 }
+}
+EOF
 log=$out/log
 java -Xmx2g -cp "$tool" org.jetbrains.kotlin.cli.jvm.K2JVMCompiler -no-stdlib -no-reflect \
-  -jvm-target 17 -cp "$cp" -d "$out/classes" "$src/kotlin" "$src/java" "$out/R.kt" >"$log" 2>&1 || true
+  -jvm-target 17 -cp "$cp" -d "$out/classes" "$src/kotlin" "$src/java" "$out/R.kt" "$out/gms" >"$log" 2>&1 || true
 grep -v '^warning: \|^Picked up ' "$log" || true
 ! grep -q 'error:' "$log"

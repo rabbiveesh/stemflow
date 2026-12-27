@@ -43,6 +43,8 @@ dependencies {
     // Starts the capture helper as the shell uid without adb.
     implementation("dev.rikka.shizuku:api:13.1.5")
     implementation("dev.rikka.shizuku:provider:13.1.5")
+    // Scans a computer's pairing code; the scanner itself is Play services'.
+    implementation("com.google.android.gms:play-services-code-scanner:16.1.0")
     testImplementation("junit:junit:4.13.2")
 }
 dependencies {
