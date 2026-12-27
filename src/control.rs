@@ -125,6 +125,7 @@ impl Control {
     }
 
     /// Counts those changes (and the audio thread's own).
+    #[allow(dead_code)] // only the D-Bus service watches it
     pub fn generation(&self) -> u64 {
         self.generation.load(Ordering::Relaxed)
     }
