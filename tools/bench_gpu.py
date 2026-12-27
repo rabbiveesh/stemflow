@@ -9,6 +9,21 @@ show on real music only). Each runtime has its own packages, so with uv:
 
 MODEL is bsrofo_sw_*.onnx or htdemucs_ft_*.onnx. `--device N` picks the GPU (they're listed
 where the runtime can; otherwise watch Task Manager), `--window S` BS-RoFormer's window.
+WebGPU ignores the device; `--low-power` moves it to the integrated GPU.
+
+Windows 11, seconds per window (stemflow needs under 1 at the default hop):
+
+                     Iris Xe                       RTX 4060 laptop
+              Demucs      BS-RoFormer       Demucs      BS-RoFormer
+  openvino    0.81        2.58
+  webgpu      1.51        doesn't load      0.32        doesn't load
+  directml    wrong       wrong             wrong       wrong
+  cuda (stemflow itself)                    0.24        0.50
+
+OpenVINO's default precision on a GPU, fp16, gives NaN for both models, so this asks for
+fp32. WebGPU stops at BS-RoFormer's band split: 17 storage buffers, and it allows 16.
+DirectML's output is far off for both; without graph optimizations BS-RoFormer is right on
+the Iris Xe, but takes 5.3 s.
 """
 import argparse
 import time
@@ -20,6 +35,7 @@ ap = argparse.ArgumentParser()
 ap.add_argument("runtime", choices=["cpu", "directml", "webgpu", "openvino"])
 ap.add_argument("model")
 ap.add_argument("--device", type=int, default=0)
+ap.add_argument("--low-power", action="store_true", help="webgpu: the integrated GPU")
 ap.add_argument("--window", type=float, default=3.0)
 ap.add_argument("--runs", type=int, default=10)
 a = ap.parse_args()
@@ -84,7 +100,7 @@ if a.runtime == "openvino":
     m = core.read_model(a.model)
     m.reshape({k: v.shape for k, v in feed.items()})
     t0 = time.perf_counter()
-    c = core.compile_model(m, f"GPU.{a.device}", {"PERFORMANCE_HINT": "LATENCY"})
+    c = core.compile_model(m, f"GPU.{a.device}", {"PERFORMANCE_HINT": "LATENCY", "INFERENCE_PRECISION_HINT": "f32"})
     print(f"loaded in {time.perf_counter() - t0:.1f} s, precision {c.get_property('INFERENCE_PRECISION_HINT')}")
     req = c.create_infer_request()
     run = lambda: [np.array(v) for v in req.infer(feed).values()]
@@ -98,7 +114,7 @@ else:
         devs = [d for d in ort.get_ep_devices() if d.ep_name == wg.get_ep_name()]
         for i, d in enumerate(devs):
             print(i, d.device.vendor, d.device.type, dict(d.device.metadata))
-        o.add_provider_for_devices([devs[a.device]], {})
+        o.add_provider_for_devices([devs[a.device]], {"powerPreference": "low-power"} if a.low_power else {})
         s = ort.InferenceSession(a.model, o)
     elif a.runtime == "directml":
         o.enable_mem_pattern = False
