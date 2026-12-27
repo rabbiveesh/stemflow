@@ -639,6 +639,10 @@ fn mix_rate(d: &IMMDevice) -> Result<u32> {
 /// How much we keep queued in the device; the rest of `play_frames` waits in our ring.
 const DEVICE_MS: u32 = 40;
 
+/// How much has to wait in our ring before playback starts, or starts again. (The ring
+/// holds 60 ms.)
+const PRIME_MS: u32 = 40;
+
 struct Output {
     id: String,
     client: IAudioClient,
@@ -676,8 +680,8 @@ impl Output {
         }
     }
 
-    /// Top the device up from `rx`, with silence if there's too little.
-    fn fill(&self, rx: &mut rtrb::Consumer<f32>, rate: u32) -> Result<Fill> {
+    /// Top the device up from `rx`, with silence if it has fewer than `least` frames.
+    fn fill(&self, rx: &mut rtrb::Consumer<f32>, rate: u32, least: usize) -> Result<Fill> {
         unsafe {
             let queued = self.client.GetCurrentPadding()?;
             let want = self
@@ -687,7 +691,10 @@ impl Output {
             if want == 0 {
                 return Ok(Fill::Full);
             }
-            let have = (rx.slots() / 2).min(want as usize);
+            let have = match rx.slots() / 2 {
+                n if n < least => 0,
+                n => n.min(want as usize),
+            };
             // A little short isn't dry: the rest of the queue is still to play.
             if have == 0 && queued > rate / 100 {
                 return Ok(Fill::Full);
@@ -750,7 +757,13 @@ fn play_loop(want: Option<String>, rate: u32, mut rx: rtrb::Consumer<f32>, stats
             }
             continue;
         };
-        match o.fill(&mut rx, rate) {
+        // After running dry, wait for a little in hand, or every late block is a gap.
+        let least = if playing {
+            1
+        } else {
+            (rate * PRIME_MS / 1000) as usize
+        };
+        match o.fill(&mut rx, rate, least) {
             Ok(Fill::Some) => playing = true,
             Ok(Fill::Dry) if playing => {
                 playing = false;
