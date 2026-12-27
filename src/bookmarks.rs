@@ -189,15 +189,24 @@ pub fn use_test_state_dir() {
     });
 }
 
+/// The folder programs keep their state in: `$XDG_STATE_HOME`, else `%LOCALAPPDATA%` on
+/// Windows and `~/.local/state` elsewhere.
+pub fn state_home() -> Option<PathBuf> {
+    if let Some(d) = std::env::var_os("XDG_STATE_HOME") {
+        return Some(d.into());
+    }
+    if cfg!(windows) {
+        return std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+    }
+    std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state"))
+}
+
 /// Where stemflow keeps its state.
 pub fn state_dir() -> Option<PathBuf> {
     if let Some(d) = STATE_DIR.get() {
         return Some(d.clone());
     }
-    let base = std::env::var_os("XDG_STATE_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state")))?;
-    Some(base.join("stemflow"))
+    Some(state_home()?.join("stemflow"))
 }
 
 fn file() -> Option<PathBuf> {

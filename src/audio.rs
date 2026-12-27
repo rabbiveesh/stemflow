@@ -1,6 +1,6 @@
 //! Live mode: capture the target app, separate, and play the stems back.
 //!
-//! The platform part (`pulse` on Linux, `coreaudio` on macOS) only moves audio:
+//! The platform part (`pulse` on Linux, `coreaudio` on macOS, `wasapi` on Windows) only moves audio:
 //! it takes the app's sound away from the speakers, hands it to us as 44.1 kHz
 //! stereo, and plays what we give back. Everything else is shared.
 
@@ -8,10 +8,14 @@
 mod coreaudio;
 #[cfg(target_os = "linux")]
 mod pulse;
+#[cfg(windows)]
+pub mod wasapi;
 #[cfg(target_os = "macos")]
 use coreaudio as backend;
 #[cfg(target_os = "linux")]
 use pulse as backend;
+#[cfg(windows)]
+use wasapi as backend;
 
 use crate::control::{Control, Gains, MAX_EXTRAS};
 use crate::model::{Separator, SAMPLE_RATE};
@@ -58,14 +62,24 @@ pub fn open(grab: &str, output: Option<String>, name: &str) -> Result<Io> {
 /// The player's block: 20 ms.
 const BLOCK: usize = SAMPLE_RATE as usize / 50;
 
-/// Exit on Ctrl-C after `cleanup`.
+static BEFORE_EXIT: std::sync::OnceLock<Box<dyn Fn() + Send + Sync>> = std::sync::OnceLock::new();
+
+/// Stop stemflow, giving the app its sound back first (if a route is open).
+pub fn quit() -> ! {
+    if let Some(f) = BEFORE_EXIT.get() {
+        f();
+    }
+    // Skip atexit/static destructors: tearing down CUDA under live audio threads segfaults.
+    unsafe { libc::_exit(0) }
+}
+
+/// Exit on Ctrl-C (or the socket's `quit`) after `cleanup`.
 fn on_ctrlc(running: Arc<AtomicBool>, cleanup: Box<dyn Fn() + Send + Sync>) -> Result<()> {
-    ctrlc::set_handler(move || {
+    let _ = BEFORE_EXIT.set(Box::new(move || {
         running.store(false, Ordering::SeqCst);
         cleanup();
-        // Skip atexit/static destructors: tearing down CUDA under live audio threads segfaults.
-        unsafe { libc::_exit(0) };
-    })?;
+    }));
+    ctrlc::set_handler(|| quit())?;
     Ok(())
 }
 

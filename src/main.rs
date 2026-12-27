@@ -60,6 +60,17 @@ enum Cmd {
         #[arg(long)]
         seconds: Option<f32>,
     },
+    /// Can Windows still record an app while its volume-mixer entry is muted? Records the
+    /// app as it plays, muted, and turned down, then puts it back. Play something first.
+    #[cfg(windows)]
+    MuteTest {
+        /// The app: part of its executable's name (case-insensitive).
+        #[arg(long, default_value = "spotify")]
+        grab: String,
+        /// Seconds to record in each state.
+        #[arg(long, default_value_t = 3.0)]
+        seconds: f32,
+    },
     /// Run the streaming pipeline over a WAV file (44.1 kHz) and write the result.
     File {
         #[command(flatten)]
@@ -510,6 +521,8 @@ fn main() -> Result<()> {
             output,
             seconds,
         } => audio::passthrough(&grab, output, seconds),
+        #[cfg(windows)]
+        Cmd::MuteTest { grab, seconds } => audio::wasapi::mute_test(&grab, seconds),
         Cmd::Beats { opts, input, meter } => {
             let r = hound::WavReader::open(&input)?;
             let spec = r.spec();

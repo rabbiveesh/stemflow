@@ -90,6 +90,78 @@ jobs:
           GH_TOKEN: ${{ github.token }}
       - run: cargo build --release
       - run: ./target/release/stemflow verify
+      # The Windows job checks the same model and reference vectors.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: models
+          path: |
+            models/*.onnx
+            models/ref/
+          retention-days: 1
+
+  windows:
+    # The same build, tests and PyTorch check on Windows (CPU), with the model exported
+    # by the numerics job. There's no live audio there yet.
+    name: Windows
+    runs-on: windows-latest
+    needs: numerics
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo clippy --all-targets -- -D warnings
+      # The CUDA path is compile-checked only, as on Linux.
+      - run: cargo clippy --all-targets --features cuda -- -D warnings
+      - run: cargo test --release
+      - run: cargo build --release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: stemflow-windows
+          path: target/release/stemflow.exe
+          retention-days: 7
+      - run: tools/fetch-ort.sh cpu
+      - uses: actions/download-artifact@v4
+        with:
+          name: models
+          path: models
+      - run: ./target/release/stemflow.exe verify
+
+  windows-mute:
+    # Report only: can process loopback record an app that's muted in the volume mixer?
+    # The runner has no sound card, so this installs a virtual one (VB-CABLE). A job of
+    # its own without the checkout, since it runs someone else's installer.
+    name: Windows records a muted app (report only)
+    runs-on: windows-latest
+    needs: windows
+    continue-on-error: true
+    timeout-minutes: 10
+    permissions: {}
+    steps:
+      - uses: LABSN/sound-ci-helpers@19599c3a177e6420c061a473b5aa63d1bc73c925
+      - uses: actions/download-artifact@v4
+        with:
+          name: stemflow-windows
+      - name: Mute test on a tone
+        shell: pwsh
+        run: |
+          python -c "
+          import math, struct, wave
+          w = wave.open('tone.wav', 'wb'); w.setnchannels(2); w.setsampwidth(2); w.setframerate(44100)
+          w.writeframes(b''.join(struct.pack('<hh', s, s) for s in (int(8000 * math.sin(2 * math.pi * 220 * i / 44100)) for i in range(44100 * 5))))
+          "
+          $play = '$p = New-Object System.Media.SoundPlayer (Resolve-Path tone.wav).Path; $p.PlayLooping(); Start-Sleep 60'
+          $tone = Start-Process powershell -ArgumentList '-NoProfile', '-Command', "`"$play`"" -PassThru
+          Start-Sleep 5
+          [System.Environment]::OSVersion.VersionString
+          ./stemflow.exe mute-test --grab powershell
+          $code = $LASTEXITCODE
+          Stop-Process $tone
+          exit $code
 
   macos:
     # The same build, tests and PyTorch check on Apple Silicon, plus two checks that

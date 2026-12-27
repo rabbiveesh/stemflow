@@ -2,7 +2,9 @@
 //! and where, seeking, and opening a recording. MPRIS on Linux; AppleScript on macOS
 //! (Spotify and Music).
 
-use crate::loopdeck::{Now, Source};
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use crate::loopdeck::Now;
+use crate::loopdeck::Source;
 #[allow(unused_imports)]
 use crate::songmap::Song;
 
@@ -16,6 +18,7 @@ pub fn for_app(grab: &str) -> Box<dyn Source> {
 }
 
 struct Player {
+    #[cfg_attr(windows, allow(dead_code))] // nothing talks to the player there yet
     needle: String,
     /// Linux: polls in a row where the player said position 0 while playing (some
     /// players never report it).

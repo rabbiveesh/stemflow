@@ -4,7 +4,7 @@
 #   tools/fetch-ort.sh cpu     # ~30 MB
 #   tools/fetch-ort.sh cuda    # ~2.5 GB (cuDNN and cuBLAS are most of it)
 # On macOS (Apple Silicon) `cpu` is the only flavor; its library has the CoreML
-# provider built in (`--device coreml`).
+# provider built in (`--device coreml`). On Windows run this in Git Bash; `cpu` only so far.
 set -euo pipefail
 ORT_VERSION=1.31.1
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -15,6 +15,9 @@ trap 'rm -rf "$tmp"' EXIT
 if [[ "$(uname -s)" == Darwin ]]; then
   [[ "$flavor" == cpu ]] || { echo "on macOS only the cpu flavor exists (it includes CoreML)" >&2; exit 1; }
   platform=osx-arm64
+elif [[ "$(uname -s)" == MINGW* ]]; then # Git Bash
+  [[ "$flavor" == cpu ]] || { echo "on Windows only the cpu flavor is set up so far" >&2; exit 1; }
+  platform=win-x64
 else
   platform=linux-x64
 fi

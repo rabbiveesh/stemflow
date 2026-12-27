@@ -1,0 +1,3 @@
+# LF everywhere, on Windows too: Git Bash runs the scripts, and a test compares generated
+# files byte for byte.
+* text=auto eol=lf

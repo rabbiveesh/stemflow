@@ -260,6 +260,21 @@ the whole state back as JSON (`src/socket.rs` has the list):
 echo "snap solo" | nc -U ~/Library/Application\ Support/stemflow/control.sock   # Linux: $XDG_RUNTIME_DIR/stemflow.sock
 ```
 
+## Windows (in progress)
+
+It builds, passes the tests and runs models on WAV files on the CPU (`stemflow file`,
+`stemflow verify`); there's no live audio, GPU or tray app yet. In Git Bash:
+
+```bash
+tools/fetch-ort.sh cpu
+cargo build --release
+```
+
+`stemflow mute-test` answers the port's first question on a real machine. Play something
+in Spotify and run it: for about 20 s it records Spotify as it plays, muted, turned down to
+0 and to 10%, and prints what the recording heard. Spotify goes quiet for parts of that,
+then gets its volume back. `--grab` picks another app.
+
 ## GNOME Shell extension (GNOME 42)
 
 ```bash

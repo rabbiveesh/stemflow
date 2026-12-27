@@ -25,16 +25,20 @@
 //!
 //! `echo state | nc -U <socket>` works for a quick look. The socket is
 //! `$STEMFLOW_SOCKET`, else `$XDG_RUNTIME_DIR/stemflow.sock` (Linux), else
-//! `~/Library/Application Support/stemflow/control.sock` (macOS) or
+//! `~/Library/Application Support/stemflow/control.sock` (macOS),
+//! `%LOCALAPPDATA%\stemflow\control.sock` (Windows) or
 //! `~/.local/state/stemflow/control.sock`.
 
 use crate::control::{save_levels, Control};
 use anyhow::{bail, Context, Result};
 use std::io::{BufRead, BufReader, Write};
+#[cfg(unix)]
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
+#[cfg(windows)]
+use uds_windows::{UnixListener, UnixStream};
 
 pub fn path() -> Option<PathBuf> {
     if let Some(p) = std::env::var_os("STEMFLOW_SOCKET") {
@@ -44,6 +48,9 @@ pub fn path() -> Option<PathBuf> {
         if let Some(d) = std::env::var_os("XDG_RUNTIME_DIR") {
             return Some(PathBuf::from(d).join("stemflow.sock"));
         }
+    }
+    if cfg!(windows) {
+        return Some(crate::bookmarks::state_home()?.join("stemflow/control.sock"));
     }
     let home = PathBuf::from(std::env::var_os("HOME")?);
     Some(if cfg!(target_os = "macos") {
@@ -140,11 +147,11 @@ fn request(line: &str, ctl: &Control, info: &Info) -> Result<()> {
                 .with_context(|| format!("unknown snap `{name}`"))?;
         }
         "quit" => {
-            // The Ctrl-C handler gives the app its sound back before exiting; give
+            // As Ctrl-C does, this gives the app its sound back before exiting; give
             // the reply a moment to go out first.
             std::thread::spawn(|| {
                 std::thread::sleep(std::time::Duration::from_millis(100));
-                unsafe { libc::kill(libc::getpid(), libc::SIGINT) };
+                crate::audio::quit();
             });
             return Ok(());
         }

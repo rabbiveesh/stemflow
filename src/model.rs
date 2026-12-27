@@ -74,31 +74,46 @@ pub enum Device {
     Coreml,
 }
 
+/// Put `dir` on the path the CUDA provider finds libcudart/cublas/cudnn on. The loader
+/// reads it at process start only, so this re-execs once.
+#[cfg(unix)]
+fn cuda_libs(dir: &Path) -> Result<()> {
+    use std::os::unix::process::CommandExt;
+    let mut path = std::ffi::OsString::from(dir);
+    if let Some(old) = std::env::var_os("LD_LIBRARY_PATH") {
+        path.push(":");
+        path.push(old);
+    }
+    let err = std::process::Command::new(std::env::current_exe()?)
+        .args(std::env::args_os().skip(1))
+        .env("LD_LIBRARY_PATH", path)
+        .env("STEMFLOW_REEXEC", "1")
+        .exec();
+    anyhow::bail!("re-exec with CUDA libs failed: {err}")
+}
+
+/// Windows looks DLLs up on PATH each time, so changing our own is enough. Not tried on
+/// a real GPU yet.
+#[cfg(windows)]
+fn cuda_libs(dir: &Path) -> Result<()> {
+    let old = std::env::var_os("PATH").unwrap_or_default();
+    let dirs = std::iter::once(dir.to_path_buf()).chain(std::env::split_paths(&old));
+    std::env::set_var("PATH", std::env::join_paths(dirs)?);
+    Ok(())
+}
+
 /// Load libonnxruntime: $ORT_DYLIB_PATH, else vendor/ort-{cpu,cuda} (tools/fetch-ort.sh).
 pub(crate) fn runtime(device: Device) -> Result<&'static ort::environment::Environment> {
     static ENV: std::sync::OnceLock<ort::environment::Environment> = std::sync::OnceLock::new();
     if let Some(env) = ENV.get() {
         return Ok(env);
     }
-    // The CUDA provider finds libcudart/cublas/cudnn via the loader search path, which
-    // is fixed at process start; so for CUDA, re-exec once with vendor/ort-cuda/lib on it.
     if device == Device::Cuda
         && std::env::var_os("ORT_DYLIB_PATH").is_none()
         && std::env::var_os("STEMFLOW_REEXEC").is_none()
     {
-        use std::os::unix::process::CommandExt;
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("vendor/ort-cuda/lib");
-        let mut path = std::ffi::OsString::from(&dir);
-        if let Some(old) = std::env::var_os("LD_LIBRARY_PATH") {
-            path.push(":");
-            path.push(old);
-        }
-        let err = std::process::Command::new(std::env::current_exe()?)
-            .args(std::env::args_os().skip(1))
-            .env("LD_LIBRARY_PATH", path)
-            .env("STEMFLOW_REEXEC", "1")
-            .exec();
-        anyhow::bail!("re-exec with CUDA libs failed: {err}");
+        cuda_libs(&dir)?;
     }
     let lib = std::env::var_os("ORT_DYLIB_PATH")
         .map(std::path::PathBuf::from)
@@ -111,10 +126,13 @@ pub(crate) fn runtime(device: Device) -> Result<&'static ort::environment::Envir
             Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("vendor")
                 .join(flavor)
-                .join(if cfg!(target_os = "macos") {
-                    "lib/libonnxruntime.dylib"
+                .join("lib")
+                .join(if cfg!(windows) {
+                    "onnxruntime.dll"
+                } else if cfg!(target_os = "macos") {
+                    "libonnxruntime.dylib"
                 } else {
-                    "lib/libonnxruntime.so"
+                    "libonnxruntime.so"
                 })
         });
     let env = ort::init_from(&lib)
@@ -128,7 +146,7 @@ pub(crate) fn runtime(device: Device) -> Result<&'static ort::environment::Envir
 /// default of spinning a core at 100% for the whole run. Must happen before the CUDA
 /// context exists, i.e. before the first CUDA session. A wake-up costs microseconds;
 /// a run takes hundreds of milliseconds.
-#[cfg(feature = "cuda")]
+#[cfg(all(feature = "cuda", unix))]
 fn blocking_sync() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| unsafe {
@@ -173,6 +191,7 @@ fn session(
     if device == Device::Cuda {
         #[cfg(feature = "cuda")]
         {
+            #[cfg(unix)]
             blocking_sync();
             // The GPU does the work; don't let ORT's CPU threads spin waiting for it.
             b = b

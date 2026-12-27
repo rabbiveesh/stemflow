@@ -475,9 +475,7 @@ impl Control {
 
 /// Where the last levels are remembered between runs, one file per target.
 fn state_file(target: &str) -> Option<PathBuf> {
-    let base = std::env::var_os("XDG_STATE_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state")))?;
+    let base = crate::bookmarks::state_home()?;
     Some(base.join(match target {
         "bass" => "stemflow/levels".to_string(),
         t => format!("stemflow/levels-{t}"),
