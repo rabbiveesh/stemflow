@@ -265,8 +265,8 @@ echo "snap solo" | nc -U ~/Library/Application\ Support/stemflow/control.sock   
 Needs Windows 10 2004 or later. It builds, plays an app through stemflow and runs models on
 the CPU, and on NVIDIA GPUs with `tools/fetch-ort.sh cuda` and `--features cuda`, as on Linux
 (BS-RoFormer takes 0.50 s per 1 s hop on an RTX 4060 laptop). Loops pause and seek the player through
-Windows' media controls (not tried yet), which can't open a bookmarked song. There's no tray
-app yet. In Git Bash:
+Windows' media controls, which can't open a bookmarked song. There's no tray app yet. In Git
+Bash:
 
 ```bash
 tools/fetch-ort.sh cpu
@@ -284,6 +284,10 @@ volume, so if stemflow was killed the app stays silent until stemflow next runs,
 ```bash
 stemflow restore      # --grab for an app other than Spotify
 ```
+
+The control socket is `%LOCALAPPDATA%\stemflow\control.sock`. Windows redirects that folder for
+anything started from a Store app (a terminal inside the Claude app, say), and sockets don't
+work there: set `STEMFLOW_SOCKET` to a path in `%TEMP%`, for example.
 
 ## GNOME Shell extension (GNOME 42)
 
