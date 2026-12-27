@@ -13,13 +13,6 @@ func hex(_ s: String) -> NSColor {
                    blue: CGFloat(v & 255) / 255, alpha: 1)
 }
 
-/// The muted plum both windows are in (the instruments' colours come with the panel).
-enum Plum {
-    static let ground = hex("#231B26"), dark = hex("#19131C"), side = hex("#1E1721"), track = hex("#352A39")
-    static let button = hex("#3B2F40"), dim = hex("#2C2330"), pressed = hex("#4B3D51")
-    static let ink = hex("#F4EEF2"), soft = hex("#BBAEBF"), green = hex("#B4C98A"), live = hex("#E3A46F")
-}
-
 /// A plain background.
 final class PlumView: NSView {
     let color: NSColor

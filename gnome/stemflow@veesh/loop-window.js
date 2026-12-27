@@ -15,6 +15,7 @@ const System = imports.system;
 
 imports.searchPath.unshift(GLib.path_get_dirname(System.programInvocationName));
 const KINDS = imports.panelKinds.KINDS;
+const { PLUM } = imports.palette;
 
 const APP_ID = 'org.stemflow.LoopWindow';
 const IFACE = `
@@ -37,33 +38,32 @@ const PLACES = {
 };
 
 const CSS = `
-window, headerbar, popover contents { background: #231B26; color: #F4EEF2; }
-headerbar { border-bottom: 1px solid #3B2F40; box-shadow: none; }
-.side { background: #1E1721; border-left: 1px solid #3B2F40; }
+window, headerbar, popover contents { background: ${PLUM.ground}; color: ${PLUM.ink}; }
+headerbar { border-bottom: 1px solid ${PLUM.button}; box-shadow: none; }
+.side { background: ${PLUM.side}; border-left: 1px solid ${PLUM.button}; }
 label.title { font-weight: bold; }
-label.small, label.dim { font-size: 9pt; color: #BBAEBF; font-weight: normal; }
-label.caps { font-size: 8pt; font-weight: bold; color: #BBAEBF; }
-button { background: #3B2F40; color: #F4EEF2; border: none; box-shadow: none; text-shadow: none;
+label.small, label.dim { font-size: 9pt; color: ${PLUM.soft}; font-weight: normal; }
+label.caps { font-size: 8pt; font-weight: bold; color: ${PLUM.soft}; }
+button { background: ${PLUM.button}; color: ${PLUM.ink}; border: none; box-shadow: none; text-shadow: none;
   border-radius: 6px; padding: 4px 10px; min-height: 22px; }
-button:hover { background: #4B3D51; }
-button:disabled { background: #2C2330; color: #7A6E7E; }
-button:checked, button.on { background: #B4C98A; color: #19131C; }
-button.accent:not(:disabled) { background: #E3A46F; color: #19131C; }
+button:hover { background: ${PLUM.pressed}; }
+button:disabled { background: ${PLUM.dim}; color: ${PLUM.faint}; }
+button:checked, button.on { background: ${PLUM.green}; color: ${PLUM.dark}; }
+button.accent:not(:disabled) { background: ${PLUM.live}; color: ${PLUM.dark}; }
 button.flat, windowcontrols button { background: transparent; }
-button.flat:hover { background: #3B2F40; }
+button.flat:hover { background: ${PLUM.button}; }
 button.mark { padding: 4px 6px; }
 button.mark label { font-weight: normal; font-size: 9pt; }
-entry { background: #19131C; color: #F4EEF2; border: 1px solid #3B2F40; box-shadow: none; }
-scale trough { background: #352A39; min-height: 8px; border-radius: 4px; border: none; }
-scale highlight { background: #B4C98A; min-height: 8px; border-radius: 4px; border: none; margin: 0; }
+entry { background: ${PLUM.dark}; color: ${PLUM.ink}; border: 1px solid ${PLUM.button}; box-shadow: none; }
+scale trough { background: ${PLUM.track}; min-height: 8px; border-radius: 4px; border: none; }
+scale highlight { background: ${PLUM.green}; min-height: 8px; border-radius: 4px; border: none; margin: 0; }
 scale { min-height: 20px; padding: 6px 8px; }
-scale slider { background: #F4EEF2; border: none; box-shadow: none; min-width: 16px; min-height: 16px;
+scale slider { background: ${PLUM.ink}; border: none; box-shadow: none; min-width: 16px; min-height: 16px;
   margin: -4px; border-radius: 50%; }
 `;
 
-const GREEN = [0xB4 / 255, 0xC9 / 255, 0x8A / 255];
-const SOFT = [0xBB / 255, 0xAE / 255, 0xBF / 255];
-const LIVE = [0xE3 / 255, 0xA4 / 255, 0x6F / 255];
+const rgb = c => [1, 3, 5].map(i => parseInt(c.slice(i, i + 2), 16) / 255);
+const [GREEN, SOFT, LIVE, DARK] = [PLUM.green, PLUM.soft, PLUM.live, PLUM.dark].map(rgb);
 
 function box(children, vertical = false, spacing = 6) {
     const b = new Gtk.Box({ spacing, orientation: vertical ? Gtk.Orientation.VERTICAL : Gtk.Orientation.HORIZONTAL });
@@ -172,7 +172,7 @@ class StemflowLoopView extends Gtk.DrawingArea {
     }
 
     _draw(cr, w, h) {
-        cr.setSourceRGB(0x19 / 255, 0x13 / 255, 0x1C / 255);
+        cr.setSourceRGB(...DARK);
         cr.rectangle(0, 0, w, h);
         cr.fill();
         const p = this.pic;

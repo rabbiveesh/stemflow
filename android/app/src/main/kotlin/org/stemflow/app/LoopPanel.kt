@@ -1,7 +1,6 @@
 package org.stemflow.app
 
 import android.app.AlertDialog
-import android.graphics.Color
 import android.graphics.Typeface
 import android.text.Editable
 import android.text.TextWatcher
@@ -173,7 +172,7 @@ class LoopPanel(
             if (o.optBoolean("accent")) {
                 // one to stand out (Live): warm, not the toggles' accent
                 b.background = a.rounded(a.live, 19)
-                b.setTextColor(Color.WHITE)
+                b.setTextColor(a.onAccent)
             }
         }
     }
@@ -420,7 +419,7 @@ class LoopPanel(
             val initials = song.split(" ").filter { it.isNotEmpty() }.take(2).joinToString("") { it.take(1).uppercase() }
             val badge = a.label(initials, 16f, a.accent, bold = true).apply {
                 gravity = Gravity.CENTER
-                background = a.rounded(Color.rgb(0x1f, 0x3d, 0x55), 10)
+                background = a.rounded(a.raised, 10)
             }
             val names = LinearLayout(a).apply {
                 orientation = LinearLayout.VERTICAL

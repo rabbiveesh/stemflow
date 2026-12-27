@@ -10,6 +10,7 @@ const PanelMenu = imports.ui.panelMenu;
 const ExtensionUtils = imports.misc.extensionUtils;
 const Me = ExtensionUtils.getCurrentExtension();
 const Mix = Me.imports.mix;
+const { PLUM } = Me.imports.palette;
 
 const BUS_NAME = 'org.stemflow.Control';
 const OBJ_PATH = '/org/stemflow/Control';
@@ -20,9 +21,9 @@ const STEP = 0.1; // hotkey / scroll step on the -1..1 line
 // The clef is a -symbolic icon tinted water-blue through CSS (yellow when the GPU
 // falls behind); the leaf and drops sit on top in fixed colours. The OSD gets a
 // pre-coloured version.
-const CLEF = 'color: #5aa9e0;';
-const CLEF_WARN = 'color: #f6d32d;';
-const CLEF_DIM = 'color: #5aa9e0; opacity: 0.5;'; // starting up
+const CLEF = `color: ${PLUM.water};`;
+const CLEF_WARN = `color: ${PLUM.warn};`;
+const CLEF_DIM = `color: ${PLUM.water}; opacity: 0.5;`; // starting up
 function gicon(name) {
     return Gio.icon_new_for_string(`${Me.path}/icons/${name}.svg`);
 }
