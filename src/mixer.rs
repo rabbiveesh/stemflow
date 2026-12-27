@@ -634,7 +634,7 @@ impl Control {
             title,
             subtitle: say.map_or(artist, str::to_string),
             notice: say.is_some(),
-            behind: self.overruns.load(Ordering::Relaxed) > 0,
+            behind: self.dropouts.load(Ordering::Relaxed) > 0,
             max: MAX_LEVEL,
             knee: 0.7,
             strips,
@@ -746,7 +746,7 @@ pub struct MixPanel {
     pub title: String,
     pub subtitle: String,
     pub notice: bool,
-    /// The model has fallen behind (dropouts): the icon turns yellow.
+    /// There were dropouts (the model fell behind, say): the icon turns yellow.
     pub behind: bool,
     /// The sliders run to `max`, with 1 at `knee` of their width.
     pub max: f32,
@@ -814,15 +814,18 @@ impl MixPanel {
     }
 }
 
-/// The small print: what's listened to, how far behind, whether the model keeps up.
-pub fn info(ctl: &Control, app: &str, latency: f64, hop: f64) -> String {
-    let over = ctl.overruns.load(Ordering::Relaxed);
+/// The small print: what's listened to, how far behind, whether the model keeps up, and
+/// how often the music broke off.
+pub fn info(ctl: &Control, app: &str, hop: f64) -> String {
+    let drops = ctl.dropouts.load(Ordering::Relaxed);
     let mut s = format!(
-        "{app} · {latency:.1} s behind · model {:.2} s of {hop:.1} s",
+        "{app} · {:.1} s behind · model {:.2} s of {hop:.1} s",
+        ctl.lag(),
         ctl.compute_us.load(Ordering::Relaxed) as f64 / 1e6
     );
-    if over > 0 {
-        s.push_str(&format!(" · {over} dropouts"));
+    if drops > 0 {
+        let plural = if drops == 1 { "" } else { "s" };
+        s.push_str(&format!(" · {drops} dropout{plural}"));
     }
     s
 }
@@ -1105,7 +1108,9 @@ mod tests {
         ] {
             c.mix_command(l, &all()).unwrap();
         }
-        let info = "spotify · 2.8 s behind · model 0.33 s of 1.0 s";
+        c.compute_us.store(330_000, Ordering::Relaxed);
+        c.set_lag(3.6);
+        let info = &info(&c, "spotify", 1.0);
         let scene = |st: &State, marks: &[crate::bookmarks::Bookmark], sync| {
             serde_json::json!({
                 "mix": c.mix_panel_with(&all(), info, Some(st.clone())),
@@ -1138,6 +1143,24 @@ mod tests {
             std::fs::write(&f, want).unwrap();
             panic!("regenerated tools/ui-demo.json: commit it");
         }
+    }
+
+    /// Slow runs that nobody heard aren't dropouts.
+    #[test]
+    fn the_small_print_counts_silences() {
+        let c = four();
+        c.set_lag(3.62);
+        c.overruns.store(7, Ordering::Relaxed);
+        assert_eq!(
+            info(&c, "spotify", 1.0),
+            "spotify · 3.6 s behind · model 0.00 s of 1.0 s"
+        );
+        assert!(!c.mix_panel(&all(), "").behind);
+        c.dropouts.store(1, Ordering::Relaxed);
+        assert!(info(&c, "spotify", 1.0).ends_with(" · 1 dropout"));
+        assert!(c.mix_panel(&all(), "").behind);
+        c.dropouts.store(2, Ordering::Relaxed);
+        assert!(info(&c, "spotify", 1.0).ends_with(" · 2 dropouts"));
     }
 
     /// The gear's settings and the loop's buttons, in every kind they come in.

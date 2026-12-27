@@ -23,7 +23,8 @@ object Native {
     /** Stems a model can play besides its target (src/stream.rs MAX_EXTRAS). */
     const val MAX_EXTRAS = 3
     /** One hop in; that hop's target, band and a multi-stem model's other stems out
-     *  (`extras`: MAX_EXTRAS hops back to back). */
+     *  (`extras`: MAX_EXTRAS hops back to back). The model's seconds, 0 if it wasn't
+     *  needed. Feed silence too: it brings out the end of what played before it. */
     @JvmStatic external fun engineProcess(h: Long, input: FloatArray, bass: FloatArray, band: FloatArray, extras: FloatArray): Float
     /** A model file's Stem picker entry from the core (src/models.rs): `name` without
      *  `_<samples>.tflite`. [stem key, label, menu rank, the stems in order...]; throws
@@ -56,6 +57,22 @@ object Native {
     @JvmStatic external fun mixTake(): String?
     @JvmStatic external fun mixSwitched(id: String)
     @JvmStatic external fun mixFailed(id: String, why: String)
+
+    // How far behind the speaker is and the dropouts heard (src/pace.rs), as on the
+    // desktop. The player thread's; times are System.nanoTime().
+    /** For a speaker buffer of `device` frames; the counts start afresh. */
+    @JvmStatic external fun paceNew(device: Int): Long
+    @JvmStatic external fun paceFree(h: Long)
+    /** Stems for the player, `trail` frames behind an input whose newest was captured `at`.
+     *  `fresh`: the first since a model switch or the like, so waiting was no dropout. */
+    @JvmStatic external fun paceArrived(h: Long, frames: Int, at: Long, trail: Int, fresh: Boolean)
+    /** Right before writing `out`: its first stem frame (-1: a loop) and the frames still to
+     *  be heard before it (-1: not looked up). Seconds of dropout just before it, or 0. */
+    @JvmStatic external fun paceWrite(h: Long, now: Long, out: FloatArray, live: Long, queued: Long): Float
+    @JvmStatic external fun paceWritten(h: Long, now: Long)
+    /** Seconds behind, as last measured (0: not yet), and the dropouts since the start. */
+    @JvmStatic external fun paceLag(): Float
+    @JvmStatic external fun paceDropouts(): Int
 
     // Looping (src/looper.rs): the last minutes of stems, bars found by Beat This!.
     @JvmStatic external fun looperNew(model: String, threads: Int): Long

@@ -10,7 +10,8 @@
 //!
 //! Output is `lookahead` samples behind the input stream (`delay()`); in wall-clock
 //! terms a sample waits up to `hop` more for its block to be computed, so live
-//! latency ≈ lookahead + hop + compute time + device buffering.
+//! latency is at least lookahead + hop + compute time + device buffering (a player that
+//! waits for more than one hop before it starts adds that; src/pace.rs measures it).
 
 use crate::model::Separator;
 use anyhow::Result;
@@ -62,6 +63,7 @@ pub struct Streamer<S: Separator> {
     win: Vec<f32>,  // planar [2, seg]
     tail: Vec<f32>, // [stems][2, xfade]: previous step's stems just past their slice
     have_tail: bool,
+    ran: bool,
 }
 
 impl<S: Separator> Streamer<S> {
@@ -86,6 +88,7 @@ impl<S: Separator> Streamer<S> {
             win: vec![0.0; 2 * seg],
             tail: vec![0.0; 2 * xfade * stems],
             have_tail: false,
+            ran: false,
         }
     }
 
@@ -113,13 +116,14 @@ impl<S: Separator> Streamer<S> {
         self.lookahead
     }
 
-    /// Worst-case wall-clock latency in samples (excluding compute and device buffers).
-    pub fn latency(&self) -> usize {
-        self.hop + self.lookahead
+    /// Whether the last `process` needed the model (it doesn't for silence).
+    pub fn ran(&self) -> bool {
+        self.ran
     }
 
     /// Feed exactly `hop` interleaved stereo frames, get `hop` frames of stems back
-    /// (delayed by `delay()`).
+    /// (delayed by `delay()`). Silence has to be fed too: it brings out the last
+    /// `delay()` frames of what played before it.
     pub fn process(&mut self, input: &[f32]) -> Result<Stems> {
         let (seg, hop, xf, n) = (self.seg, self.hop, self.xfade, self.stems);
         assert_eq!(input.len(), 2 * hop);
@@ -139,6 +143,7 @@ impl<S: Separator> Streamer<S> {
                 .iter()
                 .all(|s| s.abs() < SILENCE)
         });
+        self.ran = !quiet;
         let est = if quiet {
             vec![0f32; 2 * seg * n]
         } else {
@@ -148,7 +153,8 @@ impl<S: Separator> Streamer<S> {
         // The mix itself is exact; only the split between stems is estimated, so
         // the band is what's left once every stem is taken out.
         let mut band = vec![0f32; 2 * hop];
-        for ch in 0..2 {
+        // Exact zeros for silence: the looper's tail finds a pause by them, to skip it.
+        for ch in 0..if quiet { 0 } else { 2 } {
             let m = &self.win[ch * seg..(ch + 1) * seg];
             for i in 0..hop {
                 band[2 * i + ch] = m[start + i];
@@ -187,7 +193,7 @@ impl<S: Separator> Streamer<S> {
 mod tests {
     use super::*;
 
-    /// Identity "separator": the stream must reproduce its input, delayed by latency().
+    /// Identity "separator": the stream must reproduce its input, delayed by delay().
     struct Ident(usize);
     impl Separator for Ident {
         fn window_len(&self) -> usize {
@@ -225,6 +231,33 @@ mod tests {
             s.process(&tone).unwrap();
         }
         assert!(s.sep.1 > 0);
+    }
+
+    /// A song that stops dead is heard to its end, then exact silence with the model at
+    /// rest, and none of it turns up again when the next one starts.
+    #[test]
+    fn an_ending_comes_out_in_the_silence_after_it() {
+        let (hop, la) = (100, 150);
+        let mut s = Streamer::new(Counting(1000, 0), hop, la, 20);
+        let tone = |k: usize| 0.5 + 0.4 * (k as f32 * 0.37).sin();
+        // sound for 4.3 hops, a pause, then more
+        let sounds = |k: usize| !(430..1500).contains(&k);
+        let n = 20 * hop;
+        let x: Vec<f32> = (0..2 * n)
+            .map(|i| if sounds(i / 2) { tone(i) } else { 0.0 })
+            .collect();
+        let (mut y, mut runs) = (Vec::new(), Vec::new());
+        for c in x.chunks(2 * hop) {
+            let st = s.process(c).unwrap();
+            y.extend(st.mix(1.0, 1.0, &[]));
+            runs.push(s.ran());
+        }
+        for i in 0..2 * (n - la) {
+            assert!((y[i + 2 * la] - x[i]).abs() < 1e-6, "frame {}", i / 2);
+        }
+        let pause = 2 * (700 + la)..2 * (1500 + la);
+        assert!(y[pause].iter().all(|v| *v == 0.0));
+        assert!(runs[7..15].iter().all(|r| !r), "{runs:?}");
     }
 
     /// Two "stems": a quarter and half of the mix.
