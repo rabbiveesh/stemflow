@@ -61,7 +61,7 @@ removes the sink, which puts Spotify back on your normal output.
 | `--window S` | `3` | BS-RoFormer context; longer needs more GPU memory, not more latency |
 | `--output SINK` | default sink | where the bass plays |
 | `--stereo-in` | off | `file`: feed the model real stereo instead of a mono fold; live: start new models on stereo input (see below) |
-| `--target STEM` | `bass` | the stem solo / full / remove act on: `vocals` (karaoke), `other`, `piano`, `guitar`, `lead_guitar`, `rhythm_guitar`, `drums` (`bsrofo` or `demucs`, and that stem's model file) |
+| `--target STEM` | `bass` | the stem solo / full / remove act on: `vocals` (karaoke), `other`, `piano`, `lead_piano`, `comp_piano`, `guitar`, `lead_guitar`, `rhythm_guitar`, `drums` (`bsrofo` or `demucs`, and that stem's model file) |
 
 Latency is roughly lookahead + hop + 0.3 s of buffer, so about 2.8 s by default.
 Level changes are applied as audio leaves for the speakers, so they're heard within
@@ -105,6 +105,21 @@ at a time):
 
 On an M5 the Core ML package takes 0.24 s per 1 s hop (p99 0.25 s), within 56 dB of the CPU
 output; the two-stem package costs the same as one stem.
+
+### Piano lead and chords
+
+`lead_piano` and `comp_piano` split the piano into its melody and its chords: fine-tunes of SW
+on bandstand piano takes (`out/scripts/pianolr_train*.py`). A checkpoint trains one head: the
+lead, with the chords as SW's piano minus it, or (`comp_primary`) the chords, with the lead as
+SW's piano minus them. Without a whole-piano head of its own, the whole piano is SW's stock piano
+head on SW's own last layers. Export and verify as for the guitar, e.g.
+
+```bash
+(cd tools && .venv/bin/python -I export_bsrofo.py ../models/ext/bsrofo ../models lead_piano,comp_piano --finetune <heads_best.pt>)
+./target/release/stemflow verify --sep bsrofo --device cuda --target comp_piano
+```
+
+For the phone, `android/tools/export_bsrofo_litert.py` takes the same `--finetune`.
 
 ### Beat click
 
