@@ -62,7 +62,7 @@ import kotlin.math.sqrt
  *
  * Control over adb (same receiver the notification buttons use):
  *   adb shell am broadcast -a org.stemflow.app.CMD -p org.stemflow.app --es snap full
- *   ... --ef balance -0.5     ... --ef bass 1.5 --ef band 0
+ *   ... --es mix "level bass 1.5"   (any mixer line, src/mixer.rs: mute, solo, split, model...)
  *   ... --ei loop 4   ... --ez live true   ... --es save NAME
  *   ... --es loopcmd "move 0 4"   (any loop panel line, src/loopdeck/command.rs)
  */
@@ -187,15 +187,10 @@ class CaptureService : Service() {
 
         @Volatile var running = false
         @Volatile var status = "Off"
-        /** From switching on (or picking another model) until that model is ready or failed. */
-        @Volatile var loading = false
-        /** Path of the model that is loaded, "" if none; the UI compares it with the one picked. */
-        @Volatile var loadedModel = ""; private set
         // The engine holds ~1 GB. Only the worker thread touches it: it loads the
         // model when isolation is switched on and frees it when it is switched off.
         private var engine = 0L
-        private var engineModel = ""
-            set(v) { field = v; loadedModel = v }
+        private var engineModel = "" // its file's path, "" for none
         /** The loaded model's stems besides its target (0..MAX_EXTRAS). */
         private var extraCount = 0
     }
@@ -223,11 +218,8 @@ class CaptureService : Service() {
 
     private val commands = object : BroadcastReceiver() {
         override fun onReceive(c: Context, i: Intent) {
-            // The stem first: it brings in that target's own levels, which a snap or
-            // level in the same command then overrides. ("karaoke" is the old name.)
-            if (i.hasExtra("karaoke")) Control.setTarget(c, if (i.getBooleanExtra("karaoke", false)) "vocals" else "bass")
-            i.getStringExtra("stem")?.let { if (it in Models.stems(c)) Control.setTarget(c, it) }
-            i.getStringExtra("snap")?.let { Control.snap(it) }
+            i.getStringExtra("mix")?.let { Mix.send("mix $it") }
+            i.getStringExtra("snap")?.let { Mix.snap(it) }
             // debugging: the player to this song position (ms), playing
             i.getStringExtra("seek")?.toLongOrNull()?.let { ms ->
                 NowPlaying.controller(c)?.let { cut("seek to $ms ms (adb)"); it.transportControls.seekTo(ms); it.transportControls.play() }
@@ -243,11 +235,7 @@ class CaptureService : Service() {
                     Log.i(TAG, "dumped %.1f s".format(v.size / 2.0 / RATE))
                 }
             }
-            if (i.hasExtra("balance")) Control.setBalance(i.getFloatExtra("balance", 0f))
-            if (i.hasExtra("bass") || i.hasExtra("band")) {
-                Control.setLevels(i.getFloatExtra("bass", Control.bass), i.getFloatExtra("band", Control.band))
-            }
-            i.getStringExtra("model")?.let { id -> Models.all(c).firstOrNull { it.id == id }?.let { Models.select(c, it) } }
+            i.getStringExtra("model")?.let { Mix.load(c); Mix.send("mix model $it") } // (maybe just pushed)
             if (i.hasExtra("meter")) Loops.send(c, "loop meter ${i.getIntExtra("meter", 0).coerceIn(0, 12)}")
             if (i.hasExtra("feel")) Loops.send(c, "loop feel ${i.getFloatExtra("feel", 1f)}")
             i.getStringExtra("beatmodel")?.let { Models.selectBeatModel(c, it) } // next start
@@ -262,8 +250,7 @@ class CaptureService : Service() {
             // A package name, or "" for whatever is playing; the helper follows it at once.
             i.getStringExtra("source")?.let { pkg -> Sources.select(c, Sources.apps(c).firstOrNull { it.pkg == pkg }) }
             if (i.getBooleanExtra("stop", false)) stopSelf()
-            Control.save(c)
-            Log.i(TAG, "mix: ${Control.describe()} · ${Control.describeBeats()}")
+            Log.i(TAG, "mix: ${Mix.describe()} · ${Control.describeBeats()}")
             getSystemService(NotificationManager::class.java).notify(1, notification())
         }
     }
@@ -283,7 +270,7 @@ class CaptureService : Service() {
             this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE,
         )
         return Notification.Builder(this, "live")
-            .setContentTitle("stemflow · ${Control.describe()}")
+            .setContentTitle("stemflow · ${Mix.describe()}")
             .setContentText(status.lineSequence().first())
             .setSmallIcon(R.drawable.ic_stemflow)
             .setContentIntent(open)
@@ -304,7 +291,7 @@ class CaptureService : Service() {
 
         Log.init(this)
         Log.i(TAG, "--- switching on ---")
-        Control.load(this)
+        Mix.load(this)
         Control.loadBeats(this)
         // frame numbers start again with this run
         captureSilenced = false
@@ -314,7 +301,6 @@ class CaptureService : Service() {
             NotificationChannel("live", "Bass isolation", NotificationManager.IMPORTANCE_LOW)
         )
         status = "Starting…"
-        loading = true
         // The projection type must be in place before asking for the projection.
         startForeground(
             1, notification(),
@@ -342,16 +328,14 @@ class CaptureService : Service() {
     private fun fail(msg: String) {
         Log.e(TAG, msg)
         status = msg
-        loading = false
         stopSelf()
     }
 
-    /** Load `m` if it isn't the loaded model; false if that failed. */
-    private fun load(m: Models.Model): Boolean {
+    /** Load `m` if it isn't the loaded model: null, or why that failed. */
+    private fun load(m: Models.Model): String? {
         Models.applyMono(this, m)
-        if (engine != 0L && engineModel == m.file.path) return true
+        if (engine != 0L && engineModel == m.file.path) return null
         status = "Loading ${m.label}…"
-        loading = true
         Log.i(TAG, status)
         try {
             val t = System.nanoTime()
@@ -361,12 +345,11 @@ class CaptureService : Service() {
             delayFrames = Native.engineDelay(engine)
             extraCount = (Native.engineStems(engine) - 1).coerceIn(0, Native.MAX_EXTRAS)
             Log.i(TAG, "model ready in %.1f s".format((System.nanoTime() - t) / 1e9))
-            loading = false
             status = "Starting…"
-            return true
+            return null
         } catch (e: Throwable) {
-            fail("Model failed: ${e.message}")
-            return false
+            Log.e(TAG, "model failed: ${e.message}")
+            return e.message ?: "$e"
         }
     }
 
@@ -398,6 +381,7 @@ class CaptureService : Service() {
         try {
             separate()
         } finally {
+            Native.mixSettle() // a switch asked for too late to load: the next start's
             loaderThread?.join()
             playerThread?.join()
             val d = deck
@@ -511,7 +495,7 @@ class CaptureService : Service() {
         // About 0.16 s of each run is CPU (STFT/iSTFT): ask for a fast core.
         Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
         var model = Models.current(this) ?: return fail("No model in $filesDir")
-        if (!load(model)) return
+        load(model)?.let { return fail("Model failed: $it") }
         if (!running) return
         startLooper()
         playerThread = thread(name = "stemflow-player") { play() }
@@ -523,15 +507,23 @@ class CaptureService : Service() {
         var processed = 0L // input frames given to the separator (= stem frames out)
         var capturing = false // the last chunk went through without the model
         while (running) {
-            // The model picked in the UI (or the stem) changed: swap it in. Audio that
-            // arrives meanwhile is dropped by the catch-up below.
-            val want = Models.current(this)
-            if (want != null && want.file.path != engineModel && !restemBusy) {
-                model = want
-                cut("model switch to ${want.name}")
+            // The mixer asks for another model (an instrument split out): swap it in.
+            // Audio that arrives meanwhile is dropped by the catch-up below.
+            val ask = if (restemBusy) null else Native.mixTake()
+            if (ask != null) {
+                val want = Models.all(this).firstOrNull { it.id == ask }
+                cut("model switch to $ask")
                 Log.i(TAG, "model switch at input %d; buffer at %d".format(processed, looper.let { if (it != 0L) Native.looperTotal(it) else -1 }))
-                if (!load(model)) return
-                restemLoop(model)
+                val err = if (want == null) "it's gone" else load(want)
+                if (want != null && err == null) {
+                    model = want
+                    Native.mixSwitched(ask)
+                    restemLoop(model)
+                } else {
+                    // back to the one before, which the mixer still has
+                    Native.mixFailed(ask, err ?: "")
+                    load(model)?.let { return fail("Model failed: $it") }
+                }
                 hop = Native.engineHop(engine)
                 buf = FloatArray(2 * hop)
                 fill = 0
@@ -642,7 +634,7 @@ class CaptureService : Service() {
                     model.label, if (source == "helper") "helper" else "screen capture",
                     computeS, hopS, latency, if (skipped > 0) " · skipped $skipped" else "", levelDb,
                 )
-                if (debuggable) Log.i(TAG, "run %.3fs late=%d skipped=%d in=%.1fdBFS unheard=%d ms %s".format(computeS, late, skipped, levelDb, unheardFrames() * 1000 / RATE, Control.describe()))
+                if (debuggable) Log.i(TAG, "run %.3fs late=%d skipped=%d in=%.1fdBFS unheard=%d ms %s".format(computeS, late, skipped, levelDb, unheardFrames() * 1000 / RATE, Mix.describe()))
             }
         }
     }
@@ -831,7 +823,6 @@ class CaptureService : Service() {
         // a multi-stem model's other stems, `extN` of them back to back, each as long as `bass`
         var ext = FloatArray(0)
         var extN = 0
-        val noLevels = FloatArray(Native.MAX_EXTRAS)
         var pos = 0 // frames already played from the front of bass/band
         var played = 0L // live stem frames consumed since the start
         var written = 0L // frames written to the track
@@ -904,8 +895,7 @@ class CaptureService : Service() {
                     trackOffset = src - written
                     // what plays here hasn't been separated yet: play it as it is
                     val plain = Native.looperPlainNow(h)
-                    if (plain) Native.mixerMix(mixer, lb, lr, ls, Native.MAX_EXTRAS, 0, BLOCK, BLOCK, 0f, 1f, noLevels, out)
-                    else Native.mixerMix(mixer, lb, lr, ls, Native.MAX_EXTRAS, 0, BLOCK, BLOCK, Control.bass, Control.band, Control.extras, out)
+                    Native.mixerMix(mixer, lb, lr, ls, Native.MAX_EXTRAS, 0, BLOCK, BLOCK, plain, out)
                     for (i in 0 until BLOCK) {
                         val c = CLICK_LEVEL * lc[i]
                         out[2 * i] = (out[2 * i] + c).coerceIn(-1f, 1f)
@@ -918,8 +908,7 @@ class CaptureService : Service() {
                 } else {
                     if (avail < BLOCK) continue
                     val ahead = minOf(BLOCK, avail - BLOCK)
-                    if (Control.stemsOnLoop) Native.mixerMix(mixer, bass, band, ext, extN, pos, BLOCK, ahead, 0f, 1f, noLevels, out)
-                    else Native.mixerMix(mixer, bass, band, ext, extN, pos, BLOCK, ahead, Control.bass, Control.band, Control.extras, out)
+                    Native.mixerMix(mixer, bass, band, ext, extN, pos, BLOCK, ahead, Control.stemsOnLoop, out)
                     trackOffset = played - written
                     pos += BLOCK
                     played += BLOCK
@@ -953,7 +942,6 @@ class CaptureService : Service() {
         }))
         pendingRecall = 0L
         running = false
-        loading = false
         val error = status.contains("failed") || status.startsWith("No model") || status.contains("disconnected")
         if (!error) status = "Off"
         try { unregisterReceiver(commands) } catch (_: Exception) {}
@@ -977,7 +965,6 @@ class CaptureService : Service() {
             // only if it was playing (else switching off would start the music).
             Handler(Looper.getMainLooper()).postDelayed({ mediaKey(app, KeyEvent.KEYCODE_MEDIA_PLAY) }, 1200)
         }
-        Control.save(this)
         tileChanged()
         super.onDestroy()
     }

@@ -216,7 +216,19 @@ pub fn scan(dir: &Path) -> Vec<Model> {
 /// asks this for its `.tflite` models.
 #[allow(dead_code)] // the Android core
 pub fn find_name(name: &str) -> Option<Model> {
-    model(Path::new(""), &PathBuf::from(format!("{name}.onnx")))
+    let of = |n: &str| model(Path::new(""), &PathBuf::from(format!("{n}.onnx")));
+    // its Demucs exports are `<name>_<stem>` (`ft2_bass`; android/tools/export_litert.py)
+    of(name).or_else(|| {
+        let (exp, stem) = by_length()
+            .into_iter()
+            .find_map(|t| Some((name.strip_suffix(t)?.strip_suffix('_')?, t)))?;
+        let m = of(&format!("htdemucs_ft_{stem}"))?;
+        Some(Model {
+            id: name.into(),
+            label: format!("{exp}: {}", m.label),
+            ..m
+        })
+    })
 }
 
 pub fn find(dir: &Path, id: &str) -> Option<Model> {
@@ -327,6 +339,18 @@ mod tests {
         assert_eq!(stem_key_label("vocals"), "Vocals (karaoke)");
         assert_eq!(stem_key_label("lead_guitar"), "Lead guitar");
         assert_eq!(stem_key_label("bass+vocals"), "Bass + vocals");
+        // the phone's names for Demucs exports
+        let m = find_name("ft2_vocals").unwrap();
+        assert_eq!(
+            (m.id.as_str(), m.label.as_str(), m.arch, m.target),
+            (
+                "ft2_vocals",
+                "ft2: Demucs ft (vocals)",
+                Arch::Demucs,
+                "vocals"
+            )
+        );
+        assert!(find_name("beat_this_small0").is_none());
         assert!(model(d, Path::new("scnet_xl_ihf.ckpt")).is_none());
         assert!(model(d, Path::new("other.onnx")).is_none());
     }

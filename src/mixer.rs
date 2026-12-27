@@ -8,8 +8,9 @@
 //! The panel (`MixPanel`) is declared here once, as the loop's is in
 //! `loopdeck::panel`: the desktop UIs (macos/StemflowBar/Mix.swift,
 //! gnome/stemflow@veesh/mix.js) draw it and send the lines it gives them. The tests
-//! hold that every verb of `MixCommand` has a control and that both UIs draw every
-//! field. (The Android app has its own Stems tab.)
+//! hold that every verb of `MixCommand` has a control and that every UI draws every
+//! field. The Android app's Stems tab (MixPanel.kt) draws it too, less what its other
+//! tabs already show.
 
 use crate::control::{Control, MAX_LEVEL};
 use crate::loopdeck::panel::{self, Item, Opt, Row, Style};
@@ -454,6 +455,26 @@ impl Control {
         }
         if !running {
             self.request_model(&m.id, &m.label);
+        }
+    }
+
+    /// Start with `m` and the mix as it was left.
+    #[allow(dead_code)] // the Android core
+    pub fn start(&self, m: &Model) {
+        self.set_stems(m.target, &m.extras);
+        self.set_model(&m.id);
+        self.load_mix();
+    }
+
+    /// Nothing is running: the model asked for, if any, is the one to start with, at
+    /// once.
+    #[allow(dead_code)] // the Android core
+    pub fn settle(&self, models: &[Model]) {
+        if let Some(id) = self.take_request() {
+            match models.iter().find(|m| m.id == id) {
+                Some(m) => self.switched(&m.id, m.target, &m.extras),
+                None => self.switch_failed(&id, &anyhow::anyhow!("it's gone")),
+            }
         }
     }
 
@@ -1135,7 +1156,39 @@ mod tests {
         }
     }
 
-    /// Both desktop UIs read every field of the panel, so neither leaves a control out.
+    /// The Android app, off: a model asked for is there at once, with its strips at the
+    /// levels they had, and a start takes the mix up again.
+    #[test]
+    fn off_and_started_again() {
+        let c = four();
+        c.mix_command("level bass 1.5", &all()).unwrap();
+        c.mix_command("split piano on", &all()).unwrap();
+        c.settle(&all());
+        assert_eq!(
+            (c.model().as_str(), c.status().as_str()),
+            ("bsrofo_sw_piano", "")
+        );
+        assert_eq!(c.strips(), ["piano", BAND]);
+        assert!(!c.switch_waiting());
+        c.choose_model(&all()[0]);
+        c.settle(&all());
+        assert_eq!(c.strip_level("bass"), 1.5);
+        // one that's gone by then: the old one stays
+        c.choose_model(&all()[4]);
+        c.settle(&[]);
+        assert_eq!(c.model(), "bsrofo_sw_bass");
+        assert_eq!(c.strips(), ["bass", BAND]);
+
+        let d = Control::new("bass", 1.0, 0.0);
+        d.start(&all()[3]);
+        assert_eq!(
+            d.stems(),
+            ["bass", "vocals", "lead_guitar", "rhythm_guitar"]
+        );
+        assert_eq!(d.model(), all()[3].id);
+    }
+
+    /// Every UI reads every field of the panel, so none leaves a control out.
     #[test]
     fn platforms_draw_every_field() {
         fn keys(v: &serde_json::Value, out: &mut HashSet<String>) {
@@ -1161,7 +1214,21 @@ mod tests {
         let read = |p: &str| std::fs::read_to_string(root.join(p)).unwrap();
         let swift = read("macos/StemflowBar/Mix.swift");
         let js = read("gnome/stemflow@veesh/mix.js");
+        let phone = read("android/app/src/main/kotlin/org/stemflow/app/MixPanel.kt");
+        // the phone's now-playing strip and Loops tab have the song and the loop, and
+        // its settings say when the model falls behind
+        let elsewhere = [
+            "title",
+            "artist",
+            "behind",
+            "transport",
+            "transport_title",
+            "loop_window",
+        ];
         for k in &want {
+            if !elsewhere.contains(&k.as_str()) {
+                assert!(phone.contains(&format!("\"{k}\"")), "MixPanel.kt: no `{k}`");
+            }
             assert!(swift.contains(&format!("\"{k}\"")), "Mix.swift: no `{k}`");
             assert!(js.contains(&format!(".{k}")), "mix.js: no `{k}`");
         }
