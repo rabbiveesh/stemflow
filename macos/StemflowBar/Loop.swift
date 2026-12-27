@@ -448,18 +448,6 @@ final class TopClip: NSClipView {
     override var isFlipped: Bool { true }
 }
 
-/// Closes on ⌘W: a menu bar app has no File menu to do it.
-final class LoopNSWindow: NSWindow {
-    override func performKeyEquivalent(with e: NSEvent) -> Bool {
-        if e.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
-           e.charactersIgnoringModifiers == "w" {
-            performClose(nil)
-            return true
-        }
-        return super.performKeyEquivalent(with: e)
-    }
-}
-
 /// The loop window's contents. Every row of the panel is placed by its id in `places`;
 /// one it doesn't know goes under the rest, so a row added in Rust is never missing.
 /// Built once for the panel's shape (row ids and item kinds) and then only updated, so
