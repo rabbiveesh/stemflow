@@ -155,8 +155,6 @@ let clefImage = Bundle.main.url(forResource: "stemflow-clef-symbolic", withExten
     .flatMap { NSImage(contentsOf: $0) }
 let accentsImage = Bundle.main.url(forResource: "stemflow-accents", withExtension: "svg")
     .flatMap { NSImage(contentsOf: $0) }
-let clefOn = NSColor(red: 0x5a / 255.0, green: 0xa9 / 255.0, blue: 0xe0 / 255.0, alpha: 1) // water-blue
-let clefWarn = NSColor(red: 0xf6 / 255.0, green: 0xd3 / 255.0, blue: 0x2d / 255.0, alpha: 1) // falling behind
 
 /// `tint` nil: the menu bar's own text colour (off). `alpha` < 1: starting up.
 func statusIcon(tint: NSColor?, alpha: CGFloat = 1) -> NSImage {
@@ -701,8 +699,8 @@ final class Controller: NSObject, NSMenuDelegate, NSPopoverDelegate, NSWindowDel
     func sync(mixer: Bool = false) {
         mix.windowOpen = loopOpen
         guard let s = state else {
-            item.button?.image = starting != nil ? statusIcon(tint: clefOn, alpha: 0.5) : statusIcon(tint: nil)
-            mix.clef.image = statusIcon(tint: starting != nil ? clefOn : Plum.soft, alpha: 0.6)
+            item.button?.image = starting != nil ? statusIcon(tint: Plum.water, alpha: 0.5) : statusIcon(tint: nil)
+            mix.clef.image = statusIcon(tint: starting != nil ? Plum.water : Plum.soft, alpha: 0.6)
             if let st = starting {
                 let secs = Int(Date().timeIntervalSince(st.since))
                 mix.off("Loading \(st.model.isEmpty ? "the model" : st.model)… \(secs) s")
@@ -712,14 +710,14 @@ final class Controller: NSObject, NSMenuDelegate, NSPopoverDelegate, NSWindowDel
             return
         }
         let over = s["overruns"] as? Int ?? 0
-        item.button?.image = statusIcon(tint: over > 0 ? clefWarn : clefOn)
+        item.button?.image = statusIcon(tint: over > 0 ? Plum.warn : Plum.water)
         guard mixer, let p = mixPanel else { return }
         if p["strips"] == nil {
             // an engine older than this app: say so rather than show nothing
-            mix.clef.image = statusIcon(tint: clefOn)
+            mix.clef.image = statusIcon(tint: Plum.water)
             return mix.off("This stemflow is older than its menu: cargo build --release, then switch it off and on")
         }
-        mix.render(p) { statusIcon(tint: $0 ? clefWarn : clefOn) }
+        mix.render(p) { statusIcon(tint: $0 ? Plum.warn : Plum.water) }
     }
 }
 
@@ -778,7 +776,7 @@ func snapshot(_ dir: String, _ demo: String) throws -> Bool {
         let s = j[scene] as? [String: Any] ?? [:]
         let mix = MixView { _ in }
         mix.gear.image = NSImage(systemSymbolName: "gearshape", accessibilityDescription: nil)
-        mix.render(s["mix"] as? [String: Any] ?? [:]) { statusIcon(tint: $0 ? clefWarn : clefOn) }
+        mix.render(s["mix"] as? [String: Any] ?? [:]) { statusIcon(tint: $0 ? Plum.warn : Plum.water) }
         try save(mix, nil, "mix-\(scene)")
         let loop = LoopSection { _ in }
         loop.render(s["loop"] as? [String: Any])

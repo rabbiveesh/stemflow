@@ -1,4 +1,4 @@
-/* The menu's muted plum; src/mixer.rs has the instruments' colours. */
+/* The menu, in the palette's colours (src/palette.rs: a test checks they're all from there). */
 .stemflow-menu { background-color: #231B26; border-color: #3B2F40; color: #F4EEF2; }
 .stemflow-row { spacing: 6px; }
 .stemflow-title { font-weight: bold; color: #F4EEF2; }

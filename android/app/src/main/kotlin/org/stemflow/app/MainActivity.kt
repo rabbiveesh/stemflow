@@ -53,19 +53,18 @@ import kotlin.math.roundToInt
  * its rows goes.
  */
 class MainActivity : Activity() {
-    // palette: the logo's water blue (lightened to read on dark) on navy ink; its leaf
-    // green marks the bar lines in the loop view
-    internal val bg = Color.rgb(0x0e, 0x18, 0x20)
-    internal val surface = Color.rgb(0x16, 0x25, 0x2f)
-    internal val raised = Color.rgb(0x21, 0x36, 0x45)
-    internal val line = Color.rgb(0x2d, 0x47, 0x57)
-    internal val ink = Color.rgb(0xea, 0xf2, 0xf7)
-    internal val muted = Color.rgb(0x9f, 0xb6, 0xc6)
-    internal val accent = Color.rgb(0x6c, 0xb4, 0xe8)
+    // the brand's colours (src/palette.rs), as this screen uses them
+    internal val bg = Palette.DARK
+    internal val surface = Palette.GROUND
+    internal val raised = Palette.BUTTON
+    internal val line = Palette.PRESSED
+    internal val ink = Palette.INK
+    internal val muted = Palette.SOFT
+    internal val accent = Palette.GREEN
     /// What stands out from the accent (the Live button).
-    internal val live = Color.rgb(0xe8, 0x7a, 0x3c)
-    internal val onAccent = Color.rgb(0x06, 0x12, 0x1b)
-    internal val bar = Color.rgb(0x0b, 0x14, 0x1b)
+    internal val live = Palette.LIVE
+    internal val onAccent = Palette.DARK
+    internal val bar = Palette.SIDE
 
     private val ui = Handler(Looper.getMainLooper())
     private var dragging = false
@@ -99,6 +98,7 @@ class MainActivity : Activity() {
     private lateinit var bandBar: SeekBar
     private lateinit var bassValue: TextView
     private lateinit var bassName: TextView
+    private lateinit var bandName: TextView
     private lateinit var bandValue: TextView
     private lateinit var modelPicker: Picker
     private var modelIds = listOf<String>()
@@ -188,9 +188,10 @@ class MainActivity : Activity() {
             setOnClickListener { onClick(); refresh() }
         }
 
-    internal fun style(b: Button, on: Boolean, chip: Boolean) {
+    /** `lit`: the colour while it's on (an instrument's own, or the accent). */
+    internal fun style(b: Button, on: Boolean, chip: Boolean, lit: Int = accent) {
         b.background = when {
-            on -> rounded(accent, if (chip) 19 else 12)
+            on -> rounded(lit, if (chip) 19 else 12)
             chip -> rounded(Color.TRANSPARENT, 19, line)
             else -> rounded(raised, 12)
         }
@@ -200,9 +201,8 @@ class MainActivity : Activity() {
     internal fun slider(max: Int, onUser: (Int) -> Unit) = SeekBar(this).apply {
         this.max = max
         layoutParams = lp(0, LayoutParams.WRAP_CONTENT, 1f)
-        progressTintList = ColorStateList.valueOf(accent)
-        thumbTintList = ColorStateList.valueOf(accent)
-        progressBackgroundTintList = ColorStateList.valueOf(raised)
+        tint(this, accent)
+        progressBackgroundTintList = ColorStateList.valueOf(muted) // (drawn faint)
         setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(s: SeekBar, p: Int, fromUser: Boolean) {
                 if (fromUser) { onUser(p); Control.save(this@MainActivity); refresh() }
@@ -210,6 +210,12 @@ class MainActivity : Activity() {
             override fun onStartTrackingTouch(s: SeekBar) { dragging = true }
             override fun onStopTrackingTouch(s: SeekBar) { dragging = false }
         })
+    }
+
+    private fun tint(s: SeekBar, color: Int) {
+        if (s.thumbTintList?.defaultColor == color) return
+        s.progressTintList = ColorStateList.valueOf(color)
+        s.thumbTintList = ColorStateList.valueOf(color)
     }
 
     /**
@@ -371,12 +377,13 @@ class MainActivity : Activity() {
         bandBar = slider(100) { p -> Control.setLevels(Control.bass, p / 100f) }
         bassValue = label("", 13f, muted).apply { minWidth = dp(58); gravity = Gravity.END }
         bandValue = label("", 13f, muted).apply { minWidth = dp(58); gravity = Gravity.END }
+        bandName = label("Band", 13f, muted).apply { minWidth = dp(54) }
         bassName = label("Bass", 13f, muted).apply { minWidth = dp(54) }
         for (i in 0 until Native.MAX_EXTRAS) extraRows += margins(row(extraNames[i], extraBars[i], extraValues[i], gap = 4), t = 10)
         threeRows = column(
             margins(row(bassName, bassBar, bassValue, gap = 4), t = 14),
             *extraRows.toTypedArray(),
-            margins(row(label("Band", 13f, muted).apply { minWidth = dp(54) }, bandBar, bandValue, gap = 4), t = 10),
+            margins(row(bandName, bandBar, bandValue, gap = 4), t = 10),
         )
         val mix = card(
             row(spinner, desc, gap = 6),
@@ -424,9 +431,17 @@ class MainActivity : Activity() {
     }
 
     private fun loopsPage(): View {
-        loopDesc = label("", 13f, muted)
+        loopDesc = label("", 13f, muted).apply {
+            gravity = Gravity.END
+            maxLines = 2
+            ellipsize = android.text.TextUtils.TruncateAt.END
+        }
         loopsBox = column()
-        return page(header("Loops", loopDesc), loopsBox)
+        val head = header("Loops", loopDesc)
+        // a long mix wraps; the title doesn't
+        head.getChildAt(0).layoutParams = lp(LayoutParams.WRAP_CONTENT)
+        loopDesc.layoutParams = lp(0, weight = 1f).apply { leftMargin = dp(16) }
+        return page(head, loopsBox)
     }
 
     private fun bookmarksPage(): View {
@@ -444,6 +459,7 @@ class MainActivity : Activity() {
         nowBox = column()
         stripBox = column()
         npLive = button("Live", primary = true, chip = true, weight = 0f) { sendLoop(listOf("loop live")) }
+        style(npLive, true, true, live)
         npLoop = button("Loop 4", primary = true, chip = true, weight = 0f) { sendLoop(listOf("loop 4")) }
         val texts = column(npOff, nowBox).apply { layoutParams = lp(0, LayoutParams.WRAP_CONTENT, 1f) }
         val icon = android.widget.ImageView(this).apply {
@@ -538,15 +554,23 @@ class MainActivity : Activity() {
         snaps["novocals"]?.visibility = if (three) View.VISIBLE else View.GONE
         if (three) snaps["novocals"]?.text = "No ${name(Control.extraStems[Control.removed])}"
         bassName.text = tc
+        // each slider in its instrument's colour, as in the desktop's mixer
+        for (s in listOf(balance, boost, bassBar)) tint(s, Palette.bright(Control.first))
+        tint(bandBar, Palette.BAND)
         for (i in extraRows.indices) {
             val e = Control.extraStems.getOrNull(i)
             extraRows[i].visibility = if (e != null) View.VISIBLE else View.GONE
             if (e != null) {
+                tint(extraBars[i], Palette.bright(e))
                 extraNames[i].text = name(e).replaceFirstChar { it.uppercase() }
                 if (!dragging) extraBars[i].progress = (Control.extras[i] * 100).roundToInt()
                 extraValues[i].text = "${(Control.extras[i] * 100).roundToInt()}%"
             }
         }
+        // the names as wide as the widest, so the sliders line up
+        val names = listOf(bassName) + extraNames.take(Control.extraStems.size)
+        val wide = names.maxOf { it.paint.measureText(it.text.toString()) }.roundToInt().coerceAtLeast(dp(54))
+        for (n in names + bandName) if (n.minWidth != wide) n.minWidth = wide
         oneRows.visibility = if (three) View.GONE else View.VISIBLE
         threeRows.visibility = if (three) View.VISIBLE else View.GONE
         if (!dragging) {
@@ -572,7 +596,7 @@ class MainActivity : Activity() {
             }
             if (have.isEmpty()) stemChips.addView(label("No model on the phone", 14f, muted))
         }
-        for (i in 0 until stemChips.childCount) (stemChips.getChildAt(i) as? Button)?.let { style(it, it.tag == t, true) }
+        for (i in 0 until stemChips.childCount) (stemChips.getChildAt(i) as? Button)?.let { style(it, it.tag == Control.target, true, Palette.bright(Control.first)) }
         modelPicker.update() // the source picker updates on resume and when picked (its list is slow)
         panel.render(Loops.panel(this))
         refreshNowPlaying()

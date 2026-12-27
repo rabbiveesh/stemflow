@@ -5,6 +5,8 @@
  * Rust test checks that every field of the panel is read here. */
 const { GLib, GObject, St, Clutter } = imports.gi;
 const PopupMenu = imports.ui.popupMenu;
+const Me = imports.misc.extensionUtils.getCurrentExtension();
+const { PLUM } = Me.imports.palette;
 
 const WIDTH = 320;
 
@@ -163,7 +165,7 @@ class StemflowLevelBar extends St.Widget {
         cr.arc(r, r, r, Math.PI, 1.5 * Math.PI);
         cr.closePath();
         cr.clip();
-        cr.setSourceRGB(...rgb('#352A39'));
+        cr.setSourceRGB(...rgb(PLUM.track));
         cr.paint();
         if (this._j) {
             const x = this._pos(this._level) * w;
@@ -214,7 +216,7 @@ class StripRow {
             : 'border-color: transparent;';
         this._fold.accessible_name = j.fold?.tip ?? '';
         for (const [b, t] of [[this._mute, j.mute], [this._solo, j.solo]]) {
-            b.style = t.on ? `background-color: ${j.bright}; color: #19131C;` : '';
+            b.style = t.on ? `background-color: ${j.bright}; color: ${PLUM.dark};` : '';
             b.accessible_name = t.tip;
         }
     }
@@ -340,7 +342,7 @@ var MixSection = class {
         // a notice can take two lines; a name is cut short
         this._subtitle.clutter_text.line_wrap = p.notice;
         if (p.behind)
-            this._clef.style = 'color: #f6d32d;'; // dropouts, as in the top bar
+            this._clef.style = `color: ${PLUM.warn};`; // dropouts, as in the top bar
         this._gear.visible = true;
         for (const i of this._body)
             i.visible = true;

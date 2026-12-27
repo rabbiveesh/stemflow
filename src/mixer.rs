@@ -541,7 +541,7 @@ impl Control {
             .chain([BAND])
             .map(|s| {
                 let level = self.strip_level(s);
-                let (fill, bright) = colours(s);
+                let (fill, bright) = crate::palette::stem(s);
                 let is = |v: &[&str]| v.contains(&s);
                 let flip = |on: bool| if on { "off" } else { "on" };
                 Strip {
@@ -594,7 +594,7 @@ impl Control {
                 label: instrument_label(s),
                 tip: format!("Split {} out of the band", stem_label(s)),
                 send: line(format!("mix split {s} on")),
-                bright: colours(s).1,
+                bright: crate::palette::stem(s).1,
             })
             .collect();
         let status = self.status();
@@ -717,22 +717,6 @@ struct Saved {
 
 fn file() -> Option<PathBuf> {
     Some(crate::bookmarks::state_dir()?.join("mix.json"))
-}
-
-/// An instrument's colour: the slider's fill, and the brighter one for its edge, its
-/// lit buttons and its name while it's in the band.
-fn colours(s: &str) -> (&'static str, &'static str) {
-    match s {
-        "bass" => ("#4A6F8C", "#7FA9C9"),
-        "vocals" => ("#9A5647", "#D08B78"),
-        "guitar" | "lead_guitar" => ("#7F6732", "#CBAA5E"),
-        "rhythm_guitar" => ("#5A7350", "#93B183"),
-        "piano" | "lead_piano" => ("#6E5A8C", "#A893C9"),
-        "comp_piano" => ("#56607F", "#8E9AC0"),
-        "drums" => ("#8B5A34", "#CF9A6C"),
-        "other" => ("#3F7672", "#78B3AD"),
-        _ => ("#6A6070", "#A79BAC"),
-    }
 }
 
 #[derive(Serialize, Debug, Clone, PartialEq)]

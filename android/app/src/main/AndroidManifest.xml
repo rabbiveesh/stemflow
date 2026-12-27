@@ -19,7 +19,7 @@
     <application
         android:label="stemflow"
         android:icon="@mipmap/ic_launcher"
-        android:theme="@android:style/Theme.DeviceDefault.NoActionBar"
+        android:theme="@style/Stemflow"
         android:allowBackup="false">
         <activity
             android:name=".MainActivity"

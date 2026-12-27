@@ -10,6 +10,7 @@ mod mixer;
 mod model;
 mod models;
 mod mono;
+mod palette;
 mod socket;
 mod songmap;
 mod source;
