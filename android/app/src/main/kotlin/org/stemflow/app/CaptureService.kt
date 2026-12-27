@@ -200,9 +200,15 @@ class CaptureService : Service() {
     private class Stems(
         val bass: FloatArray, val band: FloatArray, val extras: FloatArray = FloatArray(0), val count: Int = 0,
         val plain: Boolean = false,
+        /** When the newest input was captured (nanoTime), how far these trail it, and
+         *  whether they're the first since a model switch or the like. */
+        val at: Long, val trail: Int = 0, val fresh: Boolean = false,
     )
 
-    private val chunks = LinkedBlockingQueue<FloatArray>() // 100 ms each, from the reader
+    /** 100 ms of input from the reader, and when it came (nanoTime). */
+    private class Chunk(val x: FloatArray, val at: Long)
+
+    private val chunks = LinkedBlockingQueue<Chunk>()
     private val stems = LinkedBlockingQueue<Stems>()
     private var projection: MediaProjection? = null
     private var record: AudioRecord? = null
@@ -507,11 +513,13 @@ class CaptureService : Service() {
         var fill = 0
         var processed = 0L // input frames given to the separator (= stem frames out)
         var capturing = false // the last chunk went through without the model
+        var fresh = false // the separator was away (a model switch, a loop to separate)
         while (running) {
             // The mixer asks for another model (an instrument split out): swap it in.
             // Audio that arrives meanwhile is dropped by the catch-up below.
             val ask = if (restemBusy) null else Native.mixTake()
             if (ask != null) {
+                fresh = true
                 val want = Models.all(this).firstOrNull { it.id == ask }
                 cut("model switch to $ask")
                 Log.i(TAG, "model switch at input %d; buffer at %d".format(processed, looper.let { if (it != 0L) Native.looperTotal(it) else -1 }))
@@ -554,7 +562,8 @@ class CaptureService : Service() {
             if (Control.stemsOnLoop) {
                 // Capture only: the chunk goes to the buffer and the speaker as it is
                 // (in the band's place, played at full level): no model, no lag.
-                val c = chunks.poll(200, TimeUnit.MILLISECONDS) ?: continue
+                val chunk = chunks.poll(200, TimeUnit.MILLISECONDS) ?: continue
+                val c = chunk.x
                 if (!capturing) {
                     // the separator's last `delay` frames are dropped: the buffer jumps
                     cut("separating -> capture only")
@@ -565,11 +574,12 @@ class CaptureService : Service() {
                 silence(c.all { it > -1e-4f && it < 1e-4f }, processed)
                 markAnchor(processed + chunks.size * (RATE / 10))
                 val z = FloatArray(c.size)
-                stems.put(Stems(z, c, plain = true))
+                stems.put(Stems(z, c, plain = true, at = chunk.at, fresh = fresh))
+                fresh = false
                 status = "%s · capturing\nStems only when looping\ninput %.0f dBFS".format(model.label, levelDb)
                 continue
             }
-            if (restemBusy) { Thread.sleep(50); continue }
+            if (restemBusy) { fresh = true; Thread.sleep(50); continue }
             if (capturing) {
                 // back to separating: start the stream afresh
                 cut("capture only -> separating")
@@ -596,7 +606,8 @@ class CaptureService : Service() {
                 repeat(perHop) { chunks.poll() }
                 skipped++
             }
-            val c = chunks.poll(200, TimeUnit.MILLISECONDS) ?: continue
+            val chunk = chunks.poll(200, TimeUnit.MILLISECONDS) ?: continue
+            val c = chunk.x
             var i = 0
             while (i < c.size) {
                 val take = minOf(c.size - i, buf.size - fill)
@@ -617,23 +628,30 @@ class CaptureService : Service() {
                 val band = FloatArray(2 * hop)
                 val nExtra = extraCount
                 val extras = FloatArray(nExtra * 2 * hop)
-                if (quiet) {
-                    // The source is paused: play silence and leave the GPU alone.
-                    stems.put(Stems(bass, band, extras, nExtra))
-                    status = "${model.label} · paused"
-                    continue
-                }
-                computeS = try {
+                // Silence too (the source paused, or between songs): the end of what played
+                // is still in there. The core leaves the GPU alone once that's out.
+                val took = try {
                     Native.engineProcess(engine, x, bass, band, extras)
                 } catch (e: Throwable) {
                     return fail("Separator failed: ${e.message}")
                 }
+                // (what's left of the chunk came in after this hop)
+                val at = chunk.at - (c.size - i) / 2 * 1_000_000_000L / RATE
+                stems.put(Stems(bass, band, extras, nExtra, at = at, trail = delayFrames, fresh = fresh))
+                fresh = false
+                if (took == 0f) {
+                    status = "${model.label} · paused"
+                    continue
+                }
+                computeS = took
                 if (computeS > hopS) late++
-                stems.put(Stems(bass, band, extras, nExtra))
-                val latency = hopS + model.lookahead + computeS + chunks.size * 0.1f
-                status = "%s · %s\n%.2f s per %.1f s hop · ~%.1f s behind%s\ninput %.0f dBFS".format(
+                val lag = Native.paceLag() // 0 until the first of it plays
+                val dropouts = Native.paceDropouts()
+                status = "%s · %s\n%.2f s per %.1f s hop · %s%s\ninput %.0f dBFS".format(
                     model.label, if (source == "helper") "helper" else "screen capture",
-                    computeS, hopS, latency, if (skipped > 0) " · skipped $skipped" else "", levelDb,
+                    computeS, hopS, if (lag > 0) "%.1f s behind".format(lag) else "buffering",
+                    (if (dropouts > 0) " · $dropouts dropout${if (dropouts == 1) "" else "s"}" else "") +
+                        (if (skipped > 0) " · skipped $skipped" else ""), levelDb,
                 )
                 if (debuggable) Log.i(TAG, "run %.3fs late=%d skipped=%d in=%.1fdBFS unheard=%d ms %s".format(computeS, late, skipped, levelDb, unheardFrames() * 1000 / RATE, Mix.describe()))
             }
@@ -671,7 +689,7 @@ class CaptureService : Service() {
         private var n = 0
 
         fun push(x: FloatArray, len: Int) {
-            chunks.put(x.copyOf(len))
+            chunks.put(Chunk(x.copyOf(len), System.nanoTime()))
             for (k in 0 until len) sumSq += x[k] * x[k]
             n += len
             if (n >= RATE) {
@@ -819,6 +837,7 @@ class CaptureService : Service() {
         track.play()
         CaptureService.track = track
         val mixer = Native.mixerNew()
+        val pace = Native.paceNew(track.bufferSizeInFrames)
         var bass = FloatArray(0)
         var band = FloatArray(0)
         // a multi-stem model's other stems, `extN` of them back to back, each as long as `bass`
@@ -842,6 +861,7 @@ class CaptureService : Service() {
                     // can hold the separator for many seconds, and the loop doesn't need it.
                     val st = if (avail < BLOCK && !looping) stems.poll(200, TimeUnit.MILLISECONDS) else stems.poll()
                     if (st != null) {
+                        Native.paceArrived(pace, st.bass.size / 2, st.at, st.trail, st.fresh)
                         // every live block goes into the loop buffer, played or not
                         val lh = looper
                         if (lh != 0L) {
@@ -889,6 +909,7 @@ class CaptureService : Service() {
                 val h = looper
                 val src = if (h != 0L) Native.looperRead(h, lb, lr, ls, lc, 2 * BLOCK, BLOCK) else -1L
                 looping = src >= 0
+                val live = if (looping) -1L else played
                 if (looping) {
                     // Looping (or playing on after a loop): from the buffer instead of the
                     // live block, at the same levels. Live blocks that have arrived are
@@ -914,8 +935,13 @@ class CaptureService : Service() {
                     pos += BLOCK
                     played += BLOCK
                 }
+                // (where the speaker is takes a system call: every 100 ms)
+                val queued = if (written % (5 * BLOCK) == 0L) unheardFrames() else -1L
+                val gap = Native.paceWrite(pace, System.nanoTime(), out, live, queued)
+                if (gap > 0) Log.w(TAG, "dropout %d: %.2f s of silence".format(Native.paceDropouts(), gap))
                 written += BLOCK
                 track.write(out, 0, out.size, AudioTrack.WRITE_BLOCKING)
+                Native.paceWritten(pace, System.nanoTime())
                 writtenFrames = written
                 // what the speaker plays now, for "loop the last N bars" (every 100 ms)
                 val d = deck
@@ -924,6 +950,7 @@ class CaptureService : Service() {
         } finally {
             CaptureService.track = null
             track.release()
+            Native.paceFree(pace)
         }
     }
 

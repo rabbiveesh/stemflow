@@ -12,6 +12,7 @@ mod mixer;
 mod model;
 mod models;
 mod mono;
+mod pace;
 mod palette;
 mod share;
 mod socket;
@@ -532,28 +533,19 @@ fn run() -> Result<()> {
             } else {
                 None
             };
-            let (lat, hop) = (
-                st.latency() as f64 / SAMPLE_RATE as f64,
-                st.hop as f64 / SAMPLE_RATE as f64,
-            );
+            let hop = st.hop as f64 / SAMPLE_RATE as f64;
+            ctl.set_lag(audio::start_lag(st.hop, st.delay(), slack));
             // Off the bus is fine (e.g. no session bus over ssh): CLI flags still work.
             #[cfg(target_os = "linux")]
-            let _bus = dbus::serve(
-                ctl.clone(),
-                opts.models.clone(),
-                &grab,
-                lat + slack as f64,
-                hop,
-            )
-            .map_err(|e| eprintln!("stemflow: no D-Bus control ({e})"))
-            .ok();
+            let _bus = dbus::serve(ctl.clone(), opts.models.clone(), &grab, hop)
+                .map_err(|e| eprintln!("stemflow: no D-Bus control ({e})"))
+                .ok();
             // The same controls on a Unix socket (the macOS menu bar app, scripts).
             match socket::serve(
                 ctl.clone(),
                 socket::Info {
                     models: opts.models.clone(),
                     app: grab.clone(),
-                    latency: lat + slack as f64,
                     hop,
                     beats: tracker.is_some(),
                 },

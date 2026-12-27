@@ -33,6 +33,8 @@ mod model;
 mod models;
 #[path = "../../../src/mono.rs"]
 mod mono;
+#[path = "../../../src/pace.rs"]
+mod pace;
 #[path = "../../../src/palette.rs"]
 mod palette;
 #[path = "../../../src/share.rs"]
@@ -54,6 +56,7 @@ use jni::sys::{jfloat, jfloatArray, jint, jlong};
 use jni::JNIEnv;
 use litert::{Accel, LiteRtBeatNet, LiteRtDemucs, LiteRtRoformer};
 use model::{Separator, SAMPLE_RATE};
+use std::sync::atomic::Ordering;
 use std::time::Instant;
 use stream::Streamer;
 
@@ -324,7 +327,7 @@ pub extern "system" fn Java_org_stemflow_app_Native_engineDelay(
 }
 
 /// One hop of interleaved stereo in; that hop's `bass` and `band` (interleaved) out.
-/// Returns the compute time in seconds.
+/// Returns the compute time in seconds, 0 if the model wasn't needed (silence).
 #[no_mangle]
 pub extern "system" fn Java_org_stemflow_app_Native_engineProcess<'l>(
     mut env: JNIEnv<'l>,
@@ -355,7 +358,7 @@ pub extern "system" fn Java_org_stemflow_app_Native_engineProcess<'l>(
                 env.set_float_array_region(&extras, (i * e.len()) as i32, e)?;
             }
         }
-        Ok(dt)
+        Ok(if eng.ran() { dt } else { 0.0 })
     })();
     r.unwrap_or_else(|e| {
         throw(&mut env, e);
@@ -419,6 +422,114 @@ pub extern "system" fn Java_org_stemflow_app_Native_mixerMix<'l>(
     if let Err(e) = r {
         throw(&mut env, e);
     }
+}
+
+// ---------------------------------------------------------------- lag and dropouts (src/pace.rs)
+//
+// The player's: it says what arrived and what it gives the speaker; how far behind that
+// is and the silences heard go to the mixer's control, as on the desktop. Times are
+// System.nanoTime().
+
+fn pace<'a>(h: jlong) -> &'a mut pace::Pace {
+    unsafe { &mut *(h as *mut pace::Pace) }
+}
+
+/// For a speaker buffer of `device` frames. Starts the counts afresh.
+#[no_mangle]
+pub extern "system" fn Java_org_stemflow_app_Native_paceNew(
+    _: JNIEnv,
+    _: JClass,
+    device: jint,
+) -> jlong {
+    let c = mix::control();
+    c.dropouts.store(0, Ordering::Relaxed);
+    c.set_lag(0.0);
+    let device = device as f64 / SAMPLE_RATE as f64;
+    Box::into_raw(Box::new(pace::Pace::new(SAMPLE_RATE, device))) as jlong
+}
+
+#[no_mangle]
+pub extern "system" fn Java_org_stemflow_app_Native_paceFree(_: JNIEnv, _: JClass, h: jlong) {
+    if h != 0 {
+        drop(unsafe { Box::from_raw(h as *mut pace::Pace) });
+    }
+}
+
+/// `pace::Pace::arrived`: `at` is when the newest input was captured.
+#[no_mangle]
+pub extern "system" fn Java_org_stemflow_app_Native_paceArrived(
+    _: JNIEnv,
+    _: JClass,
+    h: jlong,
+    frames: jint,
+    at: jlong,
+    trail: jint,
+    fresh: jni::sys::jboolean,
+) {
+    pace(h).arrived(frames as usize, at as f64 / 1e9, trail as usize, fresh != 0);
+}
+
+/// `pace::Pace::write`, for the block `out`: `live` is its first stem frame, or -1 for
+/// a loop; `queued` the frames still to be heard before it, or -1 when not looked up
+/// (the lag isn't updated then). Returns the seconds of a dropout just before it, or 0.
+#[no_mangle]
+pub extern "system" fn Java_org_stemflow_app_Native_paceWrite<'l>(
+    mut env: JNIEnv<'l>,
+    _: JClass<'l>,
+    h: jlong,
+    now: jlong,
+    out: JFloatArray<'l>,
+    live: jlong,
+    queued: jlong,
+) -> jfloat {
+    let r = (|| -> Result<f32> {
+        let mut x = vec![0f32; env.get_array_length(&out)? as usize];
+        env.get_float_array_region(&out, 0, &mut x)?;
+        let sounding = x.iter().any(|v| v.abs() > pace::SILENCE);
+        let b = pace(h).write(
+            now as f64 / 1e9,
+            x.len() / 2,
+            sounding,
+            (live >= 0).then_some(live),
+            (queued >= 0).then_some(queued as f64 / SAMPLE_RATE as f64),
+        );
+        let c = mix::control();
+        if let Some(s) = b.lag.filter(|_| queued >= 0) {
+            c.set_lag(s);
+        }
+        if b.dropout.is_some() {
+            c.dropouts.fetch_add(1, Ordering::Relaxed);
+            c.touch();
+        }
+        Ok(b.dropout.unwrap_or(0.0) as f32)
+    })();
+    r.unwrap_or_else(|e| {
+        throw(&mut env, e);
+        0.0
+    })
+}
+
+/// `pace::Pace::written`: that block's write returned.
+#[no_mangle]
+pub extern "system" fn Java_org_stemflow_app_Native_paceWritten(
+    _: JNIEnv,
+    _: JClass,
+    h: jlong,
+    now: jlong,
+) {
+    pace(h).written(now as f64 / 1e9);
+}
+
+/// Seconds from the source to the speaker as last measured; 0 before that.
+#[no_mangle]
+pub extern "system" fn Java_org_stemflow_app_Native_paceLag(_: JNIEnv, _: JClass) -> jfloat {
+    mix::control().lag() as f32
+}
+
+/// Dropouts heard since `paceNew`.
+#[no_mangle]
+pub extern "system" fn Java_org_stemflow_app_Native_paceDropouts(_: JNIEnv, _: JClass) -> jint {
+    mix::control().dropouts.load(Ordering::Relaxed) as jint
 }
 
 // ---------------------------------------------------------------- looping (src/looper.rs)

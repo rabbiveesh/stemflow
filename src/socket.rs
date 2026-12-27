@@ -75,7 +75,6 @@ pub fn path() -> Option<PathBuf> {
 pub struct Info {
     pub models: PathBuf,
     pub app: String,
-    pub latency: f64,
     pub hop: f64,
     /// Whether the beat tracker loaded (the click needs it).
     pub beats: bool,
@@ -136,7 +135,7 @@ fn handle(conn: UnixStream, ctl: &Control, info: &Info) -> Result<()> {
         }
         // `mix panel`: the mixer, instead of the state
         if line.trim() == "mix panel" {
-            let small = crate::mixer::info(ctl, &info.app, info.latency, info.hop);
+            let small = crate::mixer::info(ctl, &info.app, info.hop);
             let models = crate::models::scan(&info.models);
             out.write_all(ctl.mix_panel(&models, &small).json().as_bytes())?;
             out.write_all(b"\n")?;
@@ -294,13 +293,14 @@ fn state(ctl: &Control, info: &Info, err: Option<&str>) -> String {
         format!("\"model\":{}", js(&ctl.model())),
         format!("\"status\":{}", js(&ctl.status())),
         format!("\"app\":{}", js(&info.app)),
-        format!("\"latency\":{}", info.latency),
+        format!("\"latency\":{}", ctl.lag()),
         format!("\"hop\":{}", info.hop),
         format!(
             "\"compute\":{}",
             ctl.compute_us.load(Ordering::Relaxed) as f64 / 1e6
         ),
         format!("\"overruns\":{}", ctl.overruns.load(Ordering::Relaxed)),
+        format!("\"dropouts\":{}", ctl.dropouts.load(Ordering::Relaxed)),
         format!("\"beat_tracker\":{}", info.beats),
         format!("\"click\":{}", ctl.click()),
         format!("\"meter\":{}", ctl.meter()),
@@ -323,7 +323,6 @@ mod tests {
         Info {
             models: PathBuf::from("/nonexistent"),
             app: "spotify".into(),
-            latency: 2.8,
             hop: 1.0,
             beats: false,
         }

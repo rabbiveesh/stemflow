@@ -57,7 +57,7 @@ impl Shared {
         match &s.state {
             Some(j) => {
                 let behind = s.mix.as_ref().is_some_and(|p| p.behind);
-                if behind || j["overruns"].as_u64().unwrap_or(0) > 0 {
+                if behind || j["dropouts"].as_u64().unwrap_or(0) > 0 {
                     Look::Behind
                 } else {
                     Look::On

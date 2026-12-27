@@ -709,8 +709,8 @@ final class Controller: NSObject, NSMenuDelegate, NSPopoverDelegate, NSWindowDel
             }
             return
         }
-        let over = s["overruns"] as? Int ?? 0
-        item.button?.image = statusIcon(tint: over > 0 ? Plum.warn : Plum.water)
+        let drops = s["dropouts"] as? Int ?? 0
+        item.button?.image = statusIcon(tint: drops > 0 ? Plum.warn : Plum.water)
         guard mixer, let p = mixPanel else { return }
         if p["strips"] == nil {
             // an engine older than this app: say so rather than show nothing
