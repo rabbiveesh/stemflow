@@ -32,12 +32,15 @@ pub struct Model {
 
 /// The stems a model can target, in menu order. "other" is what's left once the
 /// rest are taken out: in a jazz combo, the horns. "lead_guitar" and "rhythm_guitar" split
-/// the guitar (a fine-tune of SW: tools/export_bsrofo.py --finetune).
-pub const STEMS: [&str; 8] = [
+/// the guitar, "lead_piano" and "comp_piano" (the chords) the piano (fine-tunes of SW:
+/// tools/export_bsrofo.py --finetune).
+pub const STEMS: [&str; 10] = [
     "bass",
     "vocals",
     "other",
     "piano",
+    "lead_piano",
+    "comp_piano",
     "guitar",
     "lead_guitar",
     "rhythm_guitar",
@@ -52,9 +55,13 @@ fn by_length() -> Vec<&'static str> {
     v
 }
 
-/// A stem as the menu shows it ("lead guitar").
+/// A stem as the menu shows it ("lead guitar", "piano chords").
 pub fn stem_label(stem: &str) -> String {
-    stem.replace('_', " ")
+    match stem {
+        "lead_piano" => "piano lead".into(),
+        "comp_piano" => "piano chords".into(),
+        s => s.replace('_', " "),
+    }
 }
 
 /// An instrument as the mixer names it.
@@ -295,6 +302,23 @@ mod tests {
             model(d, Path::new("bsrofo_sw_guitar.onnx")).unwrap().target,
             "guitar"
         );
+        // the piano split: `_comp_piano` is not `_piano`
+        let p = model(d, Path::new("bsrofo_sw_lead_piano+comp_piano.onnx")).unwrap();
+        assert_eq!(
+            (p.label.as_str(), p.target, p.extras.as_slice()),
+            (
+                "BS-RoFormer SW (piano lead + piano chords)",
+                "lead_piano",
+                &["comp_piano"][..]
+            )
+        );
+        assert_eq!(
+            model(d, Path::new("bsrofo_sw_comp_piano.onnx"))
+                .unwrap()
+                .target,
+            "comp_piano"
+        );
+        assert_eq!(stem_key_label("comp_piano"), "Piano chords");
         assert_eq!(m.stem_key(), "bass+vocals+lead_guitar+rhythm_guitar");
         assert_eq!(
             stem_key_label(&m.stem_key()),

@@ -21,11 +21,14 @@ Several stems, comma-separated (e.g. bass,vocals), share one pass through the
 trunk: the graph then returns [1, 4 * stems, 1025, T], each stem's 4 channels in
 the order given, and is named bsrofo_sw_<stem>+<stem>.onnx.
 
---finetune PT adds a fine-tune's stems (out/scripts/pianolr_train.py checkpoints: a lead head
-and a whole-instrument head grown from one of SW's, with SW's last layers retrained): for the
-guitar one, lead_guitar (the lead) and rhythm_guitar (the whole guitar minus the lead). They
-mix freely with SW's own (e.g. bass,lead_guitar): the trunk branches after SW's shared layers,
-so a fine-tune's stems cost its retrained layers, not a second model.
+--finetune PT adds a fine-tune's stems (out/scripts/pianolr_train*.py checkpoints: one trained head
+grown from one of SW's, with SW's last layers retrained): for the guitar one, lead_guitar (the
+lead) and rhythm_guitar (the whole guitar minus the lead); for the piano one, lead_piano and
+comp_piano (the chords). The trained head is the lead, or the comp when the checkpoint says
+comp_primary; the other stem is the whole instrument minus it. The whole is the fine-tune's own
+whole head when it has one ("whole"), else SW's stock head on SW's own last layers. They mix
+freely with SW's own (e.g. bass,lead_guitar): the trunk branches after SW's shared layers, so a
+fine-tune's stems cost its retrained layers, not a second model.
 """ 
 import copy
 import os
@@ -51,11 +54,14 @@ class Loader(yaml.SafeLoader):
 Loader.add_constructor("tag:yaml.org,2002:python/tuple", lambda l, n: tuple(l.construct_sequence(n)))
 
 
-# A fine-tune of SW (stemflow out/scripts/pianolr_train.py) adds two stems: the lead and the rest
+# A fine-tune of SW (stemflow out/scripts/pianolr_train*.py) adds two stems: the lead and the rest
 # of one of SW's instruments, named here lead_<instrument> and rhythm_<instrument> (guitar) or
-# comp_<instrument> (piano). Its checkpoint holds the heads (piano_lead: the lead; piano_comp:
-# the whole instrument, when "whole") and SW's last `unfreeze` transformer layers + final norm as
-# it retrained them ("tail"). The rest is the whole minus the lead, in the graph.
+# comp_<instrument> (piano). Its checkpoint holds the trained head ("piano_lead", whatever the
+# instrument), the whole-instrument head when "whole" ("piano_comp"), and SW's last `unfreeze`
+# transformer layers + final norm as it retrained them ("tail"). With "comp_primary" the trained
+# head is the rest (the comp) and the lead is the whole minus it; otherwise the trained head is the
+# lead and the rest is the whole minus it. Without a whole head the whole is SW's stock head of that
+# instrument, on SW's own last layers.
 REST = {"guitar": "rhythm", "piano": "comp"}
 
 
@@ -81,18 +87,7 @@ def load(src_dir, stems, finetune=None):
     ft, names = None, {}
     if finetune:
         names, sd = finetune_stems(finetune)
-        k = sd.get("unfreeze", 0)
-        tail = copy.deepcopy(torch.nn.ModuleList([*m.layers[len(m.layers) - k:], m.final_norm])) if k else None
-        if tail is not None:
-            tail.load_state_dict(sd["tail"])
-        stock = m.mask_estimators[inst.index(sd.get("stem", "piano"))]
-        lead, whole = copy.deepcopy(stock), copy.deepcopy(stock)
-        lead.load_state_dict(sd["piano_lead"])
-        if sd.get("whole"):
-            whole.load_state_dict(sd["piano_comp"])
-        elif k:
-            raise SystemExit("a fine-tune with retrained layers but no whole head: SW's own head can't read its tail")
-        ft = dict(k=k, tail=tail, lead=lead.requires_grad_(False), whole=whole.requires_grad_(False))
+        ft = finetune_spec(m, inst, sd)
     outs = []
     for s in stems:
         if s in names:
@@ -102,6 +97,27 @@ def load(src_dir, stems, finetune=None):
         else:
             raise SystemExit(f"no stem {s!r}: SW has {inst}" + (f", the fine-tune {list(names)}" if names else ""))
     return m, dict(outs=outs, ft=ft)
+
+
+def finetune_spec(m, inst, sd):
+    """A fine-tune checkpoint's parts on top of SW `m`: k (layers retrained), tail (those layers
+    + final norm, or None), trained (its head), primary ("lead" or "rest": what that head is),
+    whole (its own whole head, or None for SW's stock one, index `stock`, on SW's last layers)."""
+    k = sd.get("unfreeze", 0)
+    tail = copy.deepcopy(torch.nn.ModuleList([*m.layers[len(m.layers) - k:], m.final_norm])) if k else None
+    if tail is not None:
+        tail.load_state_dict(sd["tail"])
+    idx = inst.index(sd.get("stem", "piano"))
+    stock = m.mask_estimators[idx]
+    trained = copy.deepcopy(stock)
+    trained.load_state_dict(sd["piano_lead"])
+    whole = None
+    if sd.get("whole"):
+        whole = copy.deepcopy(stock)
+        whole.load_state_dict(sd["piano_comp"])
+        whole.requires_grad_(False)
+    return dict(k=k, tail=tail, trained=trained.requires_grad_(False), whole=whole, stock=idx,
+                primary="rest" if sd.get("comp_primary") else "lead")
 
 
 def _layers(x, blocks):
@@ -136,8 +152,13 @@ class Core(torch.nn.Module):
         self.m, self.outs, ft = m, spec["outs"], spec["ft"]
         self.sw_heads = torch.nn.ModuleList(m.mask_estimators[o[1]] for o in self.outs if o[0] == "sw")
         self.k = ft["k"] if ft else 0
-        self.ft = torch.nn.ModuleDict(dict(lead=ft["lead"], whole=ft["whole"])) if ft else None
         self.ft_tail = ft["tail"] if ft and ft["tail"] is not None else None
+        self.ft_trained = ft["trained"] if ft else None
+        self.ft_whole = ft["whole"] if ft else None
+        self.ft_primary = ft["primary"] if ft else None
+        uses_ft = ft is not None and any(o[0] != "sw" for o in self.outs)
+        # the whole instrument from SW's stock head reads SW's own last layers
+        self.ft_stock = m.mask_estimators[ft["stock"]] if uses_ft and ft["whole"] is None else None
 
     def forward(self, spec_in):
         m = self.m
@@ -148,10 +169,10 @@ class Core(torch.nn.Module):
         x = m.band_split(x)
         n = len(m.layers) - self.k
         x = _layers(x, m.layers[:n])
-        need_sw = any(o[0] == "sw" for o in self.outs)
+        need_sw = any(o[0] == "sw" for o in self.outs) or self.ft_stock is not None
         xs = m.final_norm(_layers(x, m.layers[n:])) if need_sw or self.ft_tail is None else None
         xf = None
-        if self.ft is not None and any(o[0] != "sw" for o in self.outs):
+        if self.ft_trained is not None and any(o[0] != "sw" for o in self.outs):
             xf = self.ft_tail[-1](_layers(x, list(self.ft_tail[:-1]))) if self.ft_tail is not None else xs
         dc = torch.ones(1, 1, F, 1)
         dc[:, :, 0] = 0
@@ -162,14 +183,17 @@ class Core(torch.nn.Module):
             im = z[..., 0] * mask[..., 1] + z[..., 1] * mask[..., 0]
             return torch.stack([re, im], -1).reshape(1, F, 2, T, 2).permute(0, 2, 4, 1, 3).reshape(1, 4, F, T) * dc
 
-        out, sw, lead = [], iter(self.sw_heads), None
+        out, sw, ftout = [], iter(self.sw_heads), None
         for o in self.outs:
             if o[0] == "sw":
                 out.append(masked(next(sw), xs))
                 continue
-            if lead is None:
-                lead = masked(self.ft["lead"], xf)
-            out.append(lead if o[0] == "lead" else masked(self.ft["whole"], xf) - lead)
+            if ftout is None:
+                trained = masked(self.ft_trained, xf)
+                whole = masked(self.ft_whole, xf) if self.ft_whole is not None else masked(self.ft_stock, xs)
+                other = whole - trained
+                ftout = {self.ft_primary: trained, ("rest" if self.ft_primary == "lead" else "lead"): other}
+            out.append(ftout[o[0]])
         return out[0] if len(out) == 1 else torch.cat(out, 1)
 
 
