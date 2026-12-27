@@ -882,6 +882,7 @@ pub fn open(grab: &str, output: Option<String>, _name: &str, play_frames: usize)
             .spawn(move || play_loop(output, rate, play_rx, &stats))?;
     }
 
+    let total = stats.clone();
     let (mut dropped, mut under) = (0u64, 0u64);
     let regrab = move || {
         let d = stats.dropped.load(Ordering::Relaxed);
@@ -910,7 +911,14 @@ pub fn open(grab: &str, output: Option<String>, _name: &str, play_frames: usize)
             rs: Rs::new(SAMPLE_RATE, rate)?,
         }),
         regrab: Box::new(regrab),
-        cleanup: Box::new(move || stop.stop()),
+        cleanup: Box::new(move || {
+            stop.stop();
+            // the warnings leave out a few
+            let u = total.underruns.load(Ordering::Relaxed);
+            if u > 0 {
+                eprintln!("stemflow: the output ran dry {u} time(s)");
+            }
+        }),
         route: format!("recording {route}"),
         output: format!("{} ({rate} Hz)", device_name(&device)),
         hint: None,
