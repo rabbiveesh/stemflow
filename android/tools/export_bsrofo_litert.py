@@ -24,11 +24,21 @@ re-written so that the TFLite GPU delegate runs all of it, in fp16:
 
 Needs the MSST checkout (tools/third_party/msst) and models/ext/bsrofo/{config.yaml,
 model.ckpt}, both in the main checkout.
-Usage:  python -I export_bsrofo_litert.py REPO_ROOT OUT_DIR [stem[,stem...]] [window_seconds]
+Usage:  python -I export_bsrofo_litert.py REPO_ROOT OUT_DIR [stem[,stem...]] [window_seconds] [--finetune PT]
+
+--finetune PT adds a fine-tune's stems (lead_guitar/rhythm_guitar, lead_piano/comp_piano), as
+tools/export_bsrofo.py --finetune does: the trunk branches after SW's shared layers, SW's own
+last layers feed SW's heads (and SW's stock head, when the fine-tune's whole instrument is that),
+the retrained ones the fine-tune's heads.
 """
 import sys
 from pathlib import Path
 
+FT = None
+if "--finetune" in sys.argv:
+    _i = sys.argv.index("--finetune")
+    FT = Path(sys.argv[_i + 1])
+    del sys.argv[_i:_i + 2]
 root = Path(sys.argv[1])
 sys.path.insert(0, str(root / "tools" / "third_party" / "msst"))
 
@@ -69,7 +79,23 @@ m.requires_grad_(False)
 state = torch.load(src_dir / "model.ckpt", map_location="cpu", weights_only=False)
 m.load_state_dict(state.get("state_dict", state))
 STEMS = STEM.split(",")
-heads = [cfg["training"]["instruments"].index(s) for s in STEMS]
+INST = cfg["training"]["instruments"]
+FTS = None  # the fine-tune: its parts (tools/export_bsrofo.py finetune_spec) and stem names
+if FT is not None:
+    sys.path.insert(0, str(root / "tools"))
+    from export_bsrofo import finetune_spec, finetune_stems  # noqa: E402
+
+    _names, _sd = finetune_stems(FT)
+    FTS = dict(finetune_spec(m, INST, _sd), names=_names)
+# ("sw", head index) or ("lead",) / ("rest",), as tools/export_bsrofo.py
+OUTS = []
+for s in STEMS:
+    if FTS is not None and s in FTS["names"]:
+        OUTS.append((FTS["names"][s],))
+    elif s in INST:
+        OUTS.append(("sw", INST.index(s)))
+    else:
+        raise SystemExit(f"no stem {s!r}: SW has {INST}" + (f", the fine-tune {list(FTS['names'])}" if FTS else ""))
 assert not m.skip_connection and m.zero_dc and m.audio_channels == 2
 BANDS = [d // 4 for d in m.band_split.dim_inputs]  # bins per band
 H, DH = mcfg["heads"], mcfg["dim_head"]
@@ -222,25 +248,41 @@ def perm4(pairs):
 
 
 class Core(torch.nn.Module):
-    """BSRoformer.forward between the STFT and the iSTFT, for the given heads."""
+    """BSRoformer.forward between the STFT and the iSTFT, for the given outputs (OUTS). With a
+    fine-tune the trunk branches after SW's shared layers (as tools/export_bsrofo.py)."""
 
-    def __init__(self, m, heads):
+    def __init__(self, m, outs, fts=None):
         super().__init__()
         nb = len(BANDS)
-        self.layers = []
-        for block in m.layers:
-            time_t, freq_t = block
-            self.layers.append((prep_transformer(time_t, T, True), prep_transformer(freq_t, nb, False)))
+        prep = lambda blocks: [(prep_transformer(a, T, True), prep_transformer(b, nb, False)) for a, b in blocks]
+        uses_ft = fts is not None and any(o[0] != "sw" for o in outs)
+        k = fts["k"] if uses_ft else 0
+        n = len(m.layers) - k
+        self.shared = prep(m.layers[:n])
+        self.sw_tail = prep(m.layers[n:])
+        self.ft_tail = prep(fts["tail"][:-1]) if uses_ft and fts["tail"] is not None else None
         fg = m.final_norm.gamma.detach()
-        # one set of bands per head; the split (shared by all) runs from the first set
-        self.heads = []
-        for head in heads:
-            est, f0, bands = m.mask_estimators[head], 0, []
-            for n, split, mlp in zip(BANDS, m.band_split.to_features, est.to_freqs):
-                bands.append(Band(f0, n, split, mlp, fg))
-                f0 += n
-            self.heads.append(bands)
-        self.bands = self.heads[0]
+        fg_ft = fts["tail"][-1].gamma.detach() if self.ft_tail is not None else fg
+
+        def bands_of(est, gamma):
+            f0, bands = 0, []
+            for nbins, split, mlp in zip(BANDS, m.band_split.to_features, est.to_freqs):
+                bands.append(Band(f0, nbins, split, mlp, gamma))
+                f0 += nbins
+            return bands, f0
+
+        # one set of bands per head: ("sw", bands) for SW's, the fine-tune's as "trained" and
+        # "whole" (its own head on its layers, or SW's stock head on SW's); the split (shared by
+        # all) runs from the first set
+        self.heads = [("sw", bands_of(m.mask_estimators[o[1]], fg)[0]) for o in outs if o[0] == "sw"]
+        self.ft = None
+        if uses_ft:
+            whole = (bands_of(fts["whole"], fg_ft)[0], "ft") if fts["whole"] is not None else \
+                (bands_of(m.mask_estimators[fts["stock"]], fg)[0], "sw")
+            self.ft = dict(trained=bands_of(fts["trained"], fg_ft)[0], whole=whole, primary=fts["primary"])
+        self.outs = outs
+        first = self.heads[0][1] if self.heads else self.ft["trained"]
+        self.bands, f0 = first, sum(BANDS)
         # Complex product z * mask on (re, im) planes: re = zr mr - zi mi, im = zr mi + zi mr
         self.m_re = perm4([(0, 1), (0, 1), (2, 1), (2, 1)])
         self.m_im = perm4([(1, -1), (1, 1), (3, -1), (3, 1)])
@@ -250,16 +292,44 @@ class Core(torch.nn.Module):
 
     def forward(self, z):
         x = torch.cat([b.split(z) for b in self.bands], dim=2)  # [1, D, bands, T]
-        for time_p, freq_p in self.layers:
+        for time_p, freq_p in self.shared:
             x = transformer(freq_p, transformer(time_p, x))
-        x = rms(x)
+        need_sw = bool(self.heads) or (self.ft is not None and self.ft["whole"][1] == "sw") or self.ft_tail is None
+        xs = None
+        if need_sw:
+            xs = x
+            for time_p, freq_p in self.sw_tail:
+                xs = transformer(freq_p, transformer(time_p, xs))
+            xs = rms(xs)
+        xf = None
+        if self.ft is not None:
+            if self.ft_tail is None:
+                xf = xs
+            else:
+                xf = x
+                for time_p, freq_p in self.ft_tail:
+                    xf = transformer(freq_p, transformer(time_p, xf))
+                xf = rms(xf)
         zs = F.conv2d(z, self.z_swap)
-        out = []
-        for bands in self.heads:
-            mask = torch.cat([b.mask(x[:, :, i : i + 1]) for i, b in enumerate(bands)], dim=1)
+
+        def masked(bands, feats):
+            mask = torch.cat([b.mask(feats[:, :, i : i + 1]) for i, b in enumerate(bands)], dim=1)
             mask = mask.reshape(1, -1, 4, mask.shape[-1]).permute(0, 2, 1, 3)  # [1, 4, bins, T]
             y = z * F.conv2d(mask, self.m_re) + zs * F.conv2d(mask, self.m_im)
-            out.append(y * self.dc)
+            return y * self.dc
+
+        out, sw, ftout = [], iter(self.heads), None
+        for o in self.outs:
+            if o[0] == "sw":
+                out.append(masked(next(sw)[1], xs))
+                continue
+            if ftout is None:
+                trained = masked(self.ft["trained"], xf)
+                wb, branch = self.ft["whole"]
+                other = masked(wb, xf if branch == "ft" else xs) - trained
+                p = self.ft["primary"]
+                ftout = {p: trained, ("rest" if p == "lead" else "lead"): other}
+            out.append(ftout[o[0]])
         return out[0] if len(out) == 1 else torch.cat(out, dim=1)
 
 
@@ -286,16 +356,24 @@ def test_mix(n, seed=0):
     return torch.from_numpy(np.stack([bass + chords + hats, 0.8 * bass + chords - hats]).astype(np.float32))[None]
 
 
-core = Core(m, heads).eval()
+core = Core(m, OUTS, FTS).eval()
 with torch.no_grad():
     mix = test_mix(SEG)
     z = stft(mix)
     assert z.shape[-1] == T
     spec = core(z)
     stock = m(mix)[0]
-    for k, (s, h) in enumerate(zip(STEMS, heads)):
-        err = float((istft(spec[:, 4 * k : 4 * k + 4], SEG) - stock[h]).abs().max())
-        print(f"{s}: torch split vs stock forward, max abs err: {err:.2e} (peak {float(stock[h].abs().max()):.2f})")
+    ref_ft = None
+    if FTS is not None:
+        # the fine-tune's stems against tools/export_bsrofo.py's graph (fp32, unrewritten)
+        from export_bsrofo import Core as RefCore  # noqa: E402
+
+        ref_ft = RefCore(m, dict(outs=OUTS, ft=FTS)).eval()(z)
+    for k, (s, o) in enumerate(zip(STEMS, OUTS)):
+        got = istft(spec[:, 4 * k : 4 * k + 4], SEG)
+        want = stock[o[1]] if o[0] == "sw" else istft(ref_ft[:, 4 * k : 4 * k + 4], SEG)
+        what = "stock forward" if o[0] == "sw" else "export_bsrofo.py graph"
+        print(f"{s}: torch split vs {what}, max abs err: {float((got - want).abs().max()):.2e} (peak {float(want.abs().max()):.2f})")
 print("spec", tuple(z.shape), "window", SEG, "samples")
 
 import litert_torch  # noqa: E402
