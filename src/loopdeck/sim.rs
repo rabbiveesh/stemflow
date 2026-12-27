@@ -1125,6 +1125,23 @@ mod random {
         Ok(())
     }
 
+    /// (found by a random session, 2026-12-27)
+    #[test]
+    fn a_loop_pressed_after_an_odd_one_isnt_silent() {
+        use Act::*;
+        session(vec![
+            Wait(2550),
+            Live,
+            Loop(1),
+            Play,
+            Live,
+            Move(1, 13),
+            PlayPause,
+            Loop(2),
+        ])
+        .unwrap();
+    }
+
     /// A loop moved back to a song's first beat, a moment before its 0, fell out of
     /// the song map (so it couldn't be saved or extended). Found by these sessions.
     #[test]
@@ -1135,6 +1152,23 @@ mod random {
             Act::Loop(1),
             Act::Loop(1),
             Act::Move(-1, 0),
+        ])
+        .unwrap();
+    }
+
+    /// (found by a random session, 2026-12-27)
+    #[test]
+    fn a_loop_extended_after_a_skip_and_a_pause_stays_in_the_song() {
+        use Act::*;
+        session(vec![
+            Loop(1),
+            Wait(6000),
+            Skip,
+            PlayPause,
+            Wait(5250),
+            Loop(2),
+            Move(-6, 16),
+            Wait(60_000),
         ])
         .unwrap();
     }

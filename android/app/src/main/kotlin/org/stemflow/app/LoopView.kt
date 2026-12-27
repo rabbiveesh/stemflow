@@ -2,7 +2,6 @@ package org.stemflow.app
 
 import android.content.Context
 import android.graphics.Canvas
-import android.graphics.Color
 import android.graphics.Paint
 import android.view.GestureDetector
 import android.view.MotionEvent
@@ -24,14 +23,20 @@ class LoopView(c: Context) : View(c) {
 
     private var v = FloatArray(0)
     private val d = resources.displayMetrics.density
-    private val wave = Paint().apply { color = Color.argb(150, 159, 182, 198) }
-    private val outside = Paint().apply { color = Color.argb(70, 128, 128, 128) }
-    private val inside = Paint().apply { color = Color.argb(46, 108, 180, 232) }
-    private val beat = Paint().apply { color = Color.argb(170, 159, 182, 198); strokeWidth = 1f * d }
-    private val bar = Paint().apply { color = Color.rgb(0x79, 0xc2, 0x67); strokeWidth = 2.5f * d }
-    private val edge = Paint().apply { color = Color.rgb(0xea, 0xf2, 0xf7); strokeWidth = 3f * d }
-    private val head = Paint().apply { color = Color.rgb(229, 57, 53); strokeWidth = 2f * d }
-    private val text = Paint().apply { color = Color.rgb(0x79, 0xc2, 0x67); textSize = 11f * d; isAntiAlias = true }
+    private fun paint(color: Int, alpha: Int = 255, width: Float = 1f) = Paint().apply {
+        this.color = color
+        this.alpha = alpha
+        strokeWidth = width * d
+    }
+    // as the desktop's loop window: sage inside the loop, the playhead in Live's amber
+    private val wave = paint(Palette.SOFT, 90)
+    private val waveIn = paint(Palette.GREEN, 205)
+    private val inside = paint(Palette.GREEN, 33)
+    private val beat = paint(Palette.SOFT, 90)
+    private val bar = paint(Palette.SOFT, 180, 2f)
+    private val edge = paint(Palette.GREEN, width = 3f)
+    private val head = paint(Palette.LIVE, width = 2f)
+    private val text = paint(Palette.SOFT).apply { textSize = 11f * d; isAntiAlias = true }
 
     /** Which end is being dragged (0 none, 1 start, 2 end) and the beat it is on. */
     private var drag = 0
@@ -120,14 +125,6 @@ class LoopView(c: Context) : View(c) {
         if (!ok) return
         val h = height.toFloat()
         val mid = h * 0.55f
-        // waveform
-        val bins = v[13].toInt()
-        val p0 = 14 + 3 * nBeats
-        val bw = width.toFloat() / bins.coerceAtLeast(1)
-        for (k in 0 until bins) {
-            val a = v[p0 + k] * h * 0.4f
-            cv.drawRect(k * bw, mid - a, (k + 1) * bw - 0.5f, mid + a, wave)
-        }
         // the loop, with the end being dragged where it would land
         var start = x(v[7])
         var end = x(v[8])
@@ -135,9 +132,15 @@ class LoopView(c: Context) : View(c) {
             val k = (0 until nBeats).firstOrNull { beatIndex(it) == dragBeat }
             if (k != null) if (drag == 1) start = x(beatFrame(k)) else end = x(beatFrame(k))
         }
-        cv.drawRect(0f, 0f, start, h, outside)
-        cv.drawRect(end, 0f, width.toFloat(), h, outside)
         cv.drawRect(start, 0f, end, h, inside)
+        // waveform
+        val bins = v[13].toInt()
+        val p0 = 14 + 3 * nBeats
+        val bw = width.toFloat() / bins.coerceAtLeast(1)
+        for (k in 0 until bins) {
+            val y = v[p0 + k] * h * 0.4f
+            cv.drawRect(k * bw, mid - y, (k + 1) * bw - 0.5f, mid + y, if ((k + 0.5f) * bw in start..end) waveIn else wave)
+        }
         // beats and bars; bars numbered from the loop's first bar line
         val a = v[10].toInt()
         var barNo = 0

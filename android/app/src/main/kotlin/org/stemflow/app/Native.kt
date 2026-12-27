@@ -34,8 +34,28 @@ object Native {
     @JvmStatic external fun mixerNew(): Long
     @JvmStatic external fun mixerMix(
         h: Long, bass: FloatArray, band: FloatArray, extras: FloatArray, extraCount: Int, pos: Int, block: Int, ahead: Int,
-        bassLevel: Float, bandLevel: Float, extraLevels: FloatArray, out: FloatArray,
+        plain: Boolean, out: FloatArray,
     )
+
+    // The mix (src/mixer.rs), shared with the desktop: a strip per instrument that's
+    // split out, and the model that splits them (android/core/src/mix.rs).
+    /** The models there are (`files`, without .tflite), and the first time the mix as it
+     *  was left in `dir`; without one, model `first` and the settings in `lines`. */
+    @JvmStatic external fun mixInit(dir: String, files: Array<String>, first: String, lines: Array<String>)
+    /** A panel line ("mix mute bass on"): null, or why it can't be done. */
+    @JvmStatic external fun mixLine(line: String): String?
+    @JvmStatic external fun mixSnap(name: String)
+    /** The panel as JSON; `info`: its small print. */
+    @JvmStatic external fun mixPanel(info: String): String
+    @JvmStatic external fun mixDescribe(): String
+    /** The id of the model playing, or to start with ("" for none). */
+    @JvmStatic external fun mixModel(): String
+    /** Off: the model asked for is the one to start with. */
+    @JvmStatic external fun mixSettle()
+    /** On: the model to load now, or null; then how that went. */
+    @JvmStatic external fun mixTake(): String?
+    @JvmStatic external fun mixSwitched(id: String)
+    @JvmStatic external fun mixFailed(id: String, why: String)
 
     // Looping (src/looper.rs): the last minutes of stems, bars found by Beat This!.
     @JvmStatic external fun looperNew(model: String, threads: Int): Long

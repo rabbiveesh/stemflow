@@ -1,7 +1,6 @@
 package org.stemflow.app
 
 import android.app.AlertDialog
-import android.graphics.Color
 import android.graphics.Typeface
 import android.text.Editable
 import android.text.TextWatcher
@@ -43,6 +42,8 @@ class LoopPanel(
     /** Rows drawn small, in a strip: no padding, items their own size, disabled
      *  buttons hidden rather than greyed. */
     private val compact: Set<String> = emptySet(),
+    /** Rows whose choice is a long list of long names: always a card that opens it. */
+    private val lists: Set<String> = emptySet(),
 ) {
     private var shape = ""
     private val rows = mutableListOf<Pair<View, List<Widget>>>()
@@ -80,7 +81,7 @@ class LoopPanel(
             val items = r.getJSONArray("items")
             val ws = (0 until items.length()).mapNotNull { k ->
                 val kind = PanelKind.of(items.getJSONObject(k).getString("kind")) ?: return@mapNotNull null
-                widget(kind, id in compact)
+                if (kind == PanelKind.CHOICE && id in lists) ListWidget() else widget(kind, id in compact)
             }
             val small = id in compact
             val many = ws.size > 1
@@ -173,7 +174,7 @@ class LoopPanel(
             if (o.optBoolean("accent")) {
                 // one to stand out (Live): warm, not the toggles' accent
                 b.background = a.rounded(a.live, 19)
-                b.setTextColor(Color.WHITE)
+                b.setTextColor(a.onAccent)
             }
         }
     }
@@ -230,7 +231,7 @@ class LoopPanel(
                 if (it.weight != w) { it.weight = w; it.width = if (w > 0) 0 else LayoutParams.WRAP_CONTENT; box.layoutParams = it }
             }
             if (n > 3) {
-                val m = menu ?: a.button("", chip = true, weight = 0f) { open() }.also {
+                val m = menu ?: a.button("", chip = true, weight = 0f) { open(o) }.also {
                     box.removeAllViews(); chips.clear(); menu = it; box.addView(it)
                 }
                 val t = o.optString("title")
@@ -263,15 +264,46 @@ class LoopPanel(
             }
         }
 
-        private fun open() {
-            val opts = options()
-            val labels = (0 until opts.length()).map { opts.getJSONObject(it).optString("label") }
-            val sel = if (o.isNull("selected")) -1 else o.optInt("selected", -1)
-            AlertDialog.Builder(a)
-                .setTitle(o.optString("title"))
-                .setSingleChoiceItems(labels.toTypedArray(), sel) { d, w -> d.dismiss(); pick(w) }
-                .show()
+    }
+
+    /** A choice as a settings card: its title, what's picked, and the list on a tap. */
+    inner class ListWidget : Widget() {
+        private var o = JSONObject()
+        private val name = a.label("", 15f)
+        private val value = a.label("", 12f, a.muted)
+        override val view: View = LinearLayout(a).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = a.rounded(a.surface, 18)
+            setPadding(a.dp(16), a.dp(12), a.dp(16), a.dp(12))
+            addView(LinearLayout(a).apply {
+                orientation = LinearLayout.VERTICAL
+                addView(name)
+                addView(value)
+            }, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+            addView(a.label("▾", 15f, a.muted))
+            setOnClickListener { open(o) }
         }
+
+        override fun update(o: JSONObject) {
+            this.o = o
+            name.text = o.optString("title")
+            value.text = o.optJSONArray("options")?.optJSONObject(o.optInt("selected", -1))?.optString("label") ?: "—"
+        }
+    }
+
+    /** A choice's options in a dialog. */
+    private fun open(o: JSONObject) {
+        val opts = o.optJSONArray("options") ?: return
+        val labels = (0 until opts.length()).map { opts.getJSONObject(it).optString("label") }
+        val sel = if (o.isNull("selected")) -1 else o.optInt("selected", -1)
+        AlertDialog.Builder(a)
+            .setTitle(o.optString("title"))
+            .setSingleChoiceItems(labels.toTypedArray(), sel) { d, w ->
+                d.dismiss()
+                send(lines(opts.getJSONObject(w).optJSONArray("send")))
+            }
+            .show()
     }
 
     inner class NudgeWidget : Widget() {
@@ -302,7 +334,7 @@ class LoopPanel(
         private var dragging = false
         private val name = a.label("", 13f, a.muted).apply { minWidth = a.dp(50) }
         private val value = a.label("", 13f, a.muted).apply { minWidth = a.dp(58); gravity = Gravity.END }
-        private val bar = a.slider(100) {}.apply {
+        private val bar = a.slider(100).apply {
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(s: SeekBar, p: Int, fromUser: Boolean) {
                     if (fromUser) set(p)
@@ -420,7 +452,7 @@ class LoopPanel(
             val initials = song.split(" ").filter { it.isNotEmpty() }.take(2).joinToString("") { it.take(1).uppercase() }
             val badge = a.label(initials, 16f, a.accent, bold = true).apply {
                 gravity = Gravity.CENTER
-                background = a.rounded(Color.rgb(0x1f, 0x3d, 0x55), 10)
+                background = a.rounded(a.raised, 10)
             }
             val names = LinearLayout(a).apply {
                 orientation = LinearLayout.VERTICAL
