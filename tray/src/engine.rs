@@ -23,6 +23,8 @@ const VIEW: Duration = Duration::from_millis(50);
 
 pub enum Job {
     Send(Vec<String>),
+    /// The answer to this line is for the clipboard.
+    Copy(String),
     /// A slider: only the last line for each key is sent.
     Slide(String, String),
     /// Send, then show where the mix is (the hotkeys).
@@ -56,6 +58,8 @@ pub struct Seen {
     pub starting: Option<(Instant, String)>,
     pub error: String,
     pub note: Option<Note>,
+    /// The line asked and its answer, for the loop window to put on the clipboard.
+    pub copy: Option<(String, String)>,
 }
 
 /// What's open, so that only that is asked for.
@@ -305,6 +309,13 @@ impl Engine {
             Job::Send(lines) => lines.iter().for_each(|l| {
                 self.send(l);
             }),
+            Job::Copy(line) => {
+                let text = self.ask(&line);
+                match text.and_then(|s| serde_json::from_str::<Option<String>>(&s).ok()?) {
+                    Some(text) => self.seen.lock().unwrap().copy = Some((line, text)),
+                    None => self.note("Couldn't make the message", None),
+                }
+            }
             Job::Slide(_, line) => {
                 self.send(&line);
             }

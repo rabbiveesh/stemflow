@@ -128,6 +128,21 @@ pub enum Item {
         edges: String,
         bar1: String,
     },
+    /// Asks for a message with `send` and puts it on the clipboard.
+    Share {
+        label: String,
+        send: String,
+        enabled: bool,
+    },
+    /// Its rows, a `1` for each dark square.
+    Qr {
+        rows: Vec<String>,
+    },
+    /// With a camera: only the phone shows one.
+    Scan {
+        label: String,
+        send: Vec<String>,
+    },
     Bookmarks {
         title: String,
         search_hint: String,
@@ -179,6 +194,7 @@ pub struct Mark {
     pub rename: Vec<String>,
     pub rename_ask: Ask,
     pub delete: Vec<String>,
+    pub share: String,
 }
 
 /// The loop as `loop view <bins>` gives it: frames from the view's left edge, and each

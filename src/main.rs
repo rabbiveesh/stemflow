@@ -13,12 +13,14 @@ mod model;
 mod models;
 mod mono;
 mod palette;
+mod share;
 mod socket;
 mod songmap;
 mod source;
 mod spec;
 mod stream;
 mod stretch;
+mod sync;
 
 use anyhow::{bail, Context, Result};
 use clap::{Args, Parser, Subcommand};
@@ -159,6 +161,12 @@ enum Target {
     /// what's left without the other stems: in a jazz combo, the horns
     Other,
     Piano,
+    /// the piano's lead (melody) alone (a fine-tune: tools/export_bsrofo.py --finetune)
+    #[value(name = "lead_piano")]
+    LeadPiano,
+    /// the piano's chords: the whole piano minus the lead
+    #[value(name = "comp_piano")]
+    CompPiano,
     Guitar,
     /// the lead guitar alone (a fine-tune: tools/export_bsrofo.py --finetune)
     #[value(name = "lead_guitar")]
@@ -176,6 +184,8 @@ impl Target {
             Target::Vocals => "vocals",
             Target::Other => "other",
             Target::Piano => "piano",
+            Target::LeadPiano => "lead_piano",
+            Target::CompPiano => "comp_piano",
             Target::Guitar => "guitar",
             Target::LeadGuitar => "lead_guitar",
             Target::RhythmGuitar => "rhythm_guitar",
@@ -503,6 +513,10 @@ fn run() -> Result<()> {
                             Box::new(move || c.touch()),
                         );
                         let _ = ctl.deck.set(d.clone());
+                        // the saved loops, on the person's other devices too
+                        let c = ctl.clone();
+                        sync::start(&sync::host_name(), Box::new(move || c.touch()));
+                        sync::set_active(true);
                         // the player's song position, for the song map (osascript is
                         // slower to ask than D-Bus)
                         d.watch(std::time::Duration::from_millis(

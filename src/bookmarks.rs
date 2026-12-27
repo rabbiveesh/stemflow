@@ -7,6 +7,14 @@
 //! so fields this version doesn't know survive a rename; an entry that doesn't parse
 //! is kept as is, and a file that doesn't parse is set aside before anything is
 //! written over it.
+//!
+//! Loops made on another device come in through `merge` (src/sync.rs). A loop is the
+//! same one everywhere by when it was saved (`created`); of two versions the later
+//! change (`modifiedMs`) wins, and `gone` remembers what was deleted so that it doesn't
+//! come back. Its times are those of the device that made it (`origin`): players and
+//! capture run a little early or late, each device its own way, so how far off that is
+//! *here* is kept beside them (`hereMs`), found from the beats the first time it's
+//! recalled, and never sent anywhere.
 
 use crate::songmap::Song;
 use anyhow::{Context, Result};
@@ -30,6 +38,12 @@ pub struct Bookmark {
     pub b: usize,
     pub one: usize,
     pub bpm: f32,
+    /// When it was last changed (ms since 1970).
+    pub modified: i64,
+    /// The device whose times these are; "": this one.
+    pub origin: String,
+    /// Another device's loop: how much later (ms) the song runs here, once known.
+    pub here: Option<i64>,
     raw: Map<String, Value>,
 }
 
@@ -44,6 +58,12 @@ pub struct Grid {
 
 const VERSION: i64 = 2;
 
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as i64)
+}
+
 impl Bookmark {
     #[allow(clippy::too_many_arguments)]
     pub fn new(
@@ -56,9 +76,7 @@ impl Bookmark {
         bars: usize,
         feel: f32,
     ) -> Self {
-        let created = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_millis() as i64);
+        let created = now_ms();
         Bookmark {
             name: name.into(),
             song,
@@ -74,8 +92,28 @@ impl Bookmark {
             b: 0,
             one: 0,
             bpm: 0.0,
+            modified: created,
+            origin: String::new(),
+            here: None,
             raw: Map::new(),
         }
+    }
+
+    /// Made on another device than this one (`me`).
+    pub fn foreign(&self, me: &str) -> bool {
+        !self.origin.is_empty() && self.origin != me
+    }
+
+    /// With its times as they are on this device.
+    pub fn local(mut self) -> Self {
+        let d = self.here.unwrap_or(0);
+        for t in [&mut self.start_ms, &mut self.end_ms, &mut self.bar1_ms] {
+            *t += d;
+        }
+        for b in &mut self.beats {
+            *b += d as f64;
+        }
+        self
     }
 
     pub fn has_grid(&self) -> bool {
@@ -95,7 +133,7 @@ impl Bookmark {
         Some(Bookmark {
             name: o.get("name")?.as_str()?.to_string(),
             song: Song {
-                id: s("mediaId"),
+                id: crate::songmap::canonical_id(&s("mediaId")),
                 title: s("title"),
                 artist: s("artist"),
                 album: s("album"),
@@ -117,6 +155,9 @@ impl Bookmark {
             b: i("b").unwrap_or(0).max(0) as usize,
             one: i("one").unwrap_or(0).max(0) as usize,
             bpm: f("bpm").unwrap_or(0.0) as f32,
+            modified: i("modifiedMs").or(i("created")).unwrap_or(0),
+            origin: s("origin"),
+            here: i("hereMs"),
             raw: o.clone(),
         })
     }
@@ -141,6 +182,13 @@ impl Bookmark {
         put("bars", json!(self.bars));
         put("feel", json!(self.feel));
         put("created", json!(self.created));
+        put("modifiedMs", json!(self.modified));
+        if !self.origin.is_empty() {
+            put("origin", json!(self.origin));
+        }
+        if let Some(d) = self.here {
+            put("hereMs", json!(d));
+        }
         if self.has_grid() {
             let beats: Vec<f64> = self
                 .beats
@@ -264,13 +312,27 @@ fn edit(extra: Option<&Bookmark>, f: impl Fn(Bookmark) -> Option<Bookmark>) -> R
     if let Some(b) = extra {
         out.push(b.json());
     }
+    write(out)
+}
+
+/// Write the file (holding `EDITING`).
+fn write(out: Vec<Value>) -> Result<()> {
     let path = file().context("no HOME")?;
     if let Some(d) = path.parent() {
         std::fs::create_dir_all(d)?;
     }
     let tmp = path.with_extension("json.tmp");
     std::fs::write(&tmp, serde_json::to_string_pretty(&Value::Array(out))?)?;
-    std::fs::rename(&tmp, &path).context("writing bookmarks.json")
+    std::fs::rename(&tmp, &path).context("writing bookmarks.json")?;
+    CHANGES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    Ok(())
+}
+
+static CHANGES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Counts the times the saved loops were written: what syncs them watches it.
+pub fn changes() -> u64 {
+    CHANGES.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 pub fn add(b: &Bookmark) -> Result<()> {
@@ -280,7 +342,12 @@ pub fn add(b: &Bookmark) -> Result<()> {
 /// Write `b` over the bookmark saved at the same time.
 pub fn replace(b: &Bookmark) -> Result<()> {
     edit(None, |x| {
-        Some(if x.created == b.created { b.clone() } else { x })
+        if x.created != b.created {
+            return Some(x);
+        }
+        let mut b = b.clone();
+        b.modified = now_ms().max(x.modified + 1);
+        Some(b)
     })
 }
 
@@ -288,13 +355,179 @@ pub fn rename(created: i64, name: &str) -> Result<()> {
     edit(None, |mut x| {
         if x.created == created {
             x.name = name.into();
+            // (later than the other device's change, even if its clock is ahead)
+            x.modified = now_ms().max(x.modified + 1);
         }
         Some(x)
     })
 }
 
 pub fn remove(created: i64) -> Result<()> {
+    let modified = all()
+        .iter()
+        .find(|b| b.created == created)
+        .map_or(0, |b| b.modified);
+    {
+        let _one = EDITING.lock().unwrap_or_else(|e| e.into_inner());
+        let mut g = gone();
+        g.push((created, now_ms().max(modified)));
+        save_gone(g)?;
+    }
     edit(None, |x| (x.created != created).then_some(x))
+}
+
+/// How much later (ms) the song runs here than where loop `created` was made.
+pub fn set_here(created: i64, ms: i64) -> Result<()> {
+    edit(None, |mut x| {
+        if x.created == created {
+            x.here = Some(ms);
+        }
+        Some(x)
+    })
+}
+
+fn gone_file() -> Option<PathBuf> {
+    Some(state_dir()?.join("bookmarks-gone.json"))
+}
+
+/// The loops deleted here or on a device synced with: (created, when deleted).
+pub fn gone() -> Vec<(i64, i64)> {
+    gone_file()
+        .and_then(|f| std::fs::read_to_string(f).ok())
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default()
+}
+
+/// One entry a loop, the latest deletion; the newest few thousand are plenty.
+fn save_gone(mut g: Vec<(i64, i64)>) -> Result<()> {
+    g.sort_by_key(|&(c, at)| (c, std::cmp::Reverse(at)));
+    g.dedup_by_key(|x| x.0);
+    g.sort_by_key(|x| x.1);
+    g.drain(..g.len().saturating_sub(5000));
+    let f = gone_file().context("no HOME")?;
+    if let Some(d) = f.parent() {
+        std::fs::create_dir_all(d)?;
+    }
+    let tmp = f.with_extension("json.tmp");
+    std::fs::write(&tmp, serde_json::to_string(&g)?)?;
+    std::fs::rename(&tmp, &f).context("writing bookmarks-gone.json")
+}
+
+/// An entry as another device may see it: whose times they are, not what's only so here.
+fn shared(o: &Value, me: &str) -> Option<Value> {
+    let mut o = o.as_object()?.clone();
+    o.remove("hereMs");
+    if o.get("origin")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .is_empty()
+    {
+        o.insert("origin".into(), json!(me));
+    }
+    Some(Value::Object(o))
+}
+
+/// Every saved loop, for another device; `me` is this one.
+pub fn export(me: &str) -> Vec<Value> {
+    load()
+        .into_iter()
+        .filter(|(_, b)| b.is_some())
+        .filter_map(|(o, _)| shared(&o, me))
+        .collect()
+}
+
+/// Take in another device's loops and deletions. How many changed here.
+pub fn merge(marks: Vec<Value>, deleted: &[(i64, i64)], me: &str) -> Result<usize> {
+    let _one = EDITING.lock().unwrap_or_else(|e| e.into_inner());
+    let had = gone();
+    let mut all_gone = had.clone();
+    for d in deleted {
+        // (written only when there's news)
+        if !had.iter().any(|h| h.0 == d.0 && h.1 >= d.1) {
+            all_gone.push(*d);
+        }
+    }
+    if all_gone.len() != had.len() {
+        save_gone(all_gone.clone())?;
+    }
+    let is_gone = |b: &Bookmark| {
+        all_gone
+            .iter()
+            .any(|g| g.0 == b.created && g.1 >= b.modified)
+    };
+
+    let mut out = load();
+    let mut changed = 0;
+    let before = out.len();
+    out.retain(|(_, b)| !b.as_ref().is_some_and(is_gone));
+    changed += before - out.len();
+    for o in marks {
+        let Some(o) = shared(&o, "") else { continue };
+        let Some(b) = o.as_object().and_then(Bookmark::of) else {
+            continue; // from a later version, say
+        };
+        if b.created <= 0 || is_gone(&b) {
+            continue;
+        }
+        let ours = out
+            .iter_mut()
+            .find(|(_, x)| x.as_ref().is_some_and(|x| x.created == b.created));
+        let Some((x, xb)) = ours else {
+            out.push((o, Some(b)));
+            changed += 1;
+            continue;
+        };
+        let was = shared(x, me).unwrap_or(Value::Null);
+        let old = xb.as_ref().unwrap();
+        // the same change time but not the same: both devices must pick the same one
+        let (text, was_text) = (o.to_string(), was.to_string());
+        let newer = b.modified > old.modified
+            || (b.modified == old.modified && was != o && text > was_text);
+        if !newer {
+            continue;
+        }
+        let mut o = o;
+        // what was found out about its times here still holds if they're the same
+        if let Some(d) = old
+            .here
+            .filter(|_| old.start_ms == b.start_ms && old.beats == b.beats)
+        {
+            o["hereMs"] = json!(d);
+        }
+        let nb = o.as_object().and_then(Bookmark::of);
+        (*x, *xb) = (o, nb);
+        changed += 1;
+    }
+    if changed > 0 {
+        write(out.into_iter().map(|(o, _)| o).collect())?;
+    }
+    Ok(changed)
+}
+
+/// This device's name for itself to others: a random word made once.
+pub fn device_id() -> String {
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(f) = state_dir().map(|d| d.join("device")) else {
+        return String::new();
+    };
+    if let Ok(s) = std::fs::read_to_string(&f) {
+        if !s.trim().is_empty() {
+            return s.trim().to_string();
+        }
+    }
+    let mut r = [0u8; 8];
+    if getrandom::fill(&mut r).is_err() {
+        return String::new();
+    }
+    let id: String = r.iter().map(|b| format!("{b:02x}")).collect();
+    if let Some(d) = f.parent() {
+        let _ = std::fs::create_dir_all(d);
+    }
+    match std::fs::write(&f, &id) {
+        Ok(()) => id,
+        Err(_) => String::new(),
+    }
 }
 
 /// The bookmarks for a UI, newest song first, as a JSON array.
@@ -333,5 +566,87 @@ mod tests {
         assert_eq!(j["v"], json!(2));
         let c = Bookmark::of(j.as_object().unwrap()).unwrap();
         assert!(c.has_grid() && c.song.same(&b.song) && c.end_ms == 9000);
+    }
+
+    /// As the other device would send it: `export` with its id.
+    fn from(me: &str, b: &Bookmark) -> Value {
+        shared(&b.json(), me).unwrap()
+    }
+
+    fn find(created: i64) -> Option<Bookmark> {
+        all().into_iter().find(|b| b.created == created)
+    }
+
+    fn mark(created: i64, id: &str) -> Bookmark {
+        let song = Song {
+            id: id.into(),
+            title: "Corcovado".into(),
+            ..Default::default()
+        };
+        let mut b = Bookmark::new("Intro", song, 1000, 9000, 1000, 4, 4, 1.0);
+        (b.created, b.modified) = (created, created);
+        b.with_grid(Grid {
+            beats: vec![500.0, 1000.3, 1500.7],
+            a: 1,
+            b: 2,
+            one: 1,
+            bpm: 120.0,
+        })
+    }
+
+    #[test]
+    fn merging() {
+        use_test_state_dir();
+        let c = 1_600_000_000_001;
+        let b = mark(c, "https://open.spotify.com/track/abc?si=1");
+        assert_eq!(merge(vec![from("phone", &b)], &[], "mac").unwrap(), 1);
+        let x = find(c).unwrap();
+        assert!(x.foreign("mac") && !x.foreign("phone"));
+        assert_eq!(x.song.id, "spotify:track:abc");
+        // the same again, or our own copy back: nothing to do
+        let ours = |c| {
+            export("mac")
+                .into_iter()
+                .find(|o| o["created"] == json!(c))
+                .unwrap()
+        };
+        assert_eq!(merge(vec![from("phone", &b)], &[], "mac").unwrap(), 0);
+        assert_eq!(merge(vec![ours(c)], &[], "mac").unwrap(), 0);
+
+        // what's found out here stays here, through a rename there
+        set_here(c, 120).unwrap();
+        assert!(ours(c).get("hereMs").is_none());
+        assert_eq!(find(c).unwrap().local().start_ms, 1120);
+        let mut b2 = b.clone();
+        (b2.name, b2.modified) = ("Verse".into(), c + 5);
+        assert_eq!(merge(vec![from("phone", &b2)], &[], "mac").unwrap(), 1);
+        let x = find(c).unwrap();
+        assert_eq!((x.name.as_str(), x.here), ("Verse", Some(120)));
+        // an older version doesn't undo it; a rename here beats both
+        assert_eq!(merge(vec![from("phone", &b)], &[], "mac").unwrap(), 0);
+        rename(c, "Bridge").unwrap();
+        assert_eq!(merge(vec![from("phone", &b2)], &[], "mac").unwrap(), 0);
+        assert_eq!(find(c).unwrap().name, "Bridge");
+
+        // deleted here: it doesn't come back
+        remove(c).unwrap();
+        assert_eq!(merge(vec![from("phone", &b2)], &[], "mac").unwrap(), 0);
+        assert!(find(c).is_none());
+        // and deleted there: it goes here
+        let d = 1_600_000_000_002;
+        merge(vec![from("phone", &mark(d, "x"))], &[], "mac").unwrap();
+        assert_eq!(merge(vec![], &[(d, d + 9)], "mac").unwrap(), 1);
+        assert!(find(d).is_none());
+        // changed after it was deleted elsewhere: kept
+        let mut e = mark(d, "x");
+        e.modified = d + 10;
+        assert_eq!(merge(vec![from("phone", &e)], &[], "mac").unwrap(), 1);
+        assert!(find(d).is_some());
+        remove(d).unwrap();
+        // nonsense is passed over
+        assert_eq!(
+            merge(vec![json!(3), json!({"name": "x"})], &[], "mac").unwrap(),
+            0
+        );
     }
 }

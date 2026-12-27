@@ -11,6 +11,9 @@ use std::time::{Duration, Instant};
 pub const SIZE: egui::Vec2 = egui::vec2(830.0, 440.0);
 pub const MIN: egui::Vec2 = egui::vec2(780.0, 400.0);
 const SIDE: f32 = 250.0;
+const QR: f32 = 145.0;
+/// How long a copy button says it has copied.
+const COPIED: Duration = Duration::from_millis(1500);
 
 #[derive(Default)]
 pub struct LoopUi {
@@ -19,6 +22,8 @@ pub struct LoopUi {
     drag: Option<(bool, i64)>,
     /// Held still on a beat since then.
     held: Option<(Instant, i64)>,
+    /// The line whose answer was just put on the clipboard.
+    pub copied: Option<(String, Instant)>,
     /// How many bars of the waveform fit.
     pub bins: u32,
 }
@@ -51,7 +56,7 @@ fn place(id: &str) -> Place {
         "speed" => Place::Line(3),
         "pitch" => Place::Line(4),
         "chips" => Place::Line(5),
-        "bookmarks" => Place::Side,
+        "bookmarks" | "share" | "sync" | "qr" | "scan" | "pair" | "unpair" => Place::Side,
         "stems_only" | "mono" => Place::Setup,
         _ => Place::Line(6),
     }
@@ -103,9 +108,28 @@ pub fn draw(
     ui.scope_builder(
         egui::UiBuilder::new().max_rect(side.shrink2(egui::vec2(12.0, 12.0))),
         |ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(6.0, 8.0);
+            // the saved loops take the room the other rows leave
+            let tall = |r: &Row| match r.items.first() {
+                Some(Item::Qr { .. }) => QR,
+                Some(Item::Text { .. }) => 16.0,
+                _ => 24.0,
+            };
+            let saved = |r: &Row| matches!(r.items.first(), Some(Item::Bookmarks { .. }));
+            let rest: f32 = shown(Place::Side)
+                .filter(|r| !saved(r))
+                .map(|r| tall(r) + 8.0)
+                .sum();
+            let list = ui.available_height() - rest;
             for r in shown(Place::Side) {
-                for i in &r.items {
-                    bookmarks(ui, i, st, acts);
+                if saved(r) {
+                    let at = ui::row(ui, list);
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(at), |ui| {
+                        bookmarks(ui, &r.items[0], st, acts);
+                    });
+                } else {
+                    let at = ui::row(ui, tall(r));
+                    middle(ui, at, &[r], None, st, acts);
                 }
             }
         },
@@ -343,7 +367,63 @@ fn item(
             }
         }
         Item::LoopView { edges, bar1 } => view(ui, at, pic, edges, bar1, st, acts),
+        Item::Share {
+            label,
+            send,
+            enabled,
+        } => {
+            let done = just_copied(ui, st, send);
+            let mut b = Btn::new(if done { "Copied" } else { label });
+            b.enabled = *enabled;
+            b.tip = "Copy a message with the loops, to send";
+            if b.show(ui, at, ("share", send)).clicked() {
+                acts.push(Act::Copy(send.clone()));
+            }
+        }
+        Item::Qr { rows } => qr(ui, at, rows),
+        Item::Scan { label, send } => {
+            // (hidden on a computer: it has no camera to point)
+            if Btn::new(label).show(ui, at, "scan").clicked() {
+                acts.push(Act::Send(send.clone()));
+            }
+        }
         Item::Bookmarks { .. } => {}
+    }
+}
+
+fn just_copied(ui: &Ui, st: &LoopUi, line: &str) -> bool {
+    let since = st.copied.as_ref().filter(|c| c.0 == line);
+    let left = since.map_or(Duration::ZERO, |c| COPIED.saturating_sub(c.1.elapsed()));
+    if !left.is_zero() {
+        ui.ctx().request_repaint_after(left);
+    }
+    !left.is_zero()
+}
+
+/// A code for the phone to scan, dark on white.
+fn qr(ui: &mut Ui, at: Rect, rows: &[String]) {
+    let r = ui.interact(at, ui.scope_id().with("qr"), Sense::hover());
+    let name = "A code to scan with stemflow on the phone";
+    r.widget_info(|| WidgetInfo::labeled(Role::Image, true, name));
+    if rows.is_empty() {
+        return;
+    }
+    // whole pixels a square, or a scanner sees seams
+    let k = ui.ctx().pixels_per_point();
+    let n = rows.len() as f32;
+    let px = (at.width().min(at.height()) * k / n).floor().max(1.0) / k;
+    let corner = at.center() - egui::Vec2::splat(n * px / 2.0);
+    let corner = egui::pos2((corner.x * k).round() / k, (corner.y * k).round() / k);
+    let square = |x: usize, y: usize, w: f32| {
+        let min = corner + egui::vec2(x as f32, y as f32) * px;
+        Rect::from_min_size(min, egui::Vec2::splat(w))
+    };
+    let q = ui.painter();
+    q.rect_filled(square(0, 0, n * px), 0.0, Color32::WHITE);
+    for (y, r) in rows.iter().enumerate() {
+        for (x, _) in r.bytes().enumerate().filter(|c| c.1 == b'1') {
+            q.rect_filled(square(x, y, px), 0.0, Color32::BLACK);
+        }
     }
 }
 
@@ -580,7 +660,7 @@ fn bookmarks(ui: &mut Ui, i: &Item, st: &mut LoopUi, acts: &mut Vec<Act>) {
                 ui::line(ui, at, &g.title, font(11.5), plum::SOFT);
                 for m in marks {
                     let at = ui::row(ui, 24.0);
-                    let cut = at.right() - 50.0;
+                    let cut = at.right() - 74.0;
                     let mut b = Btn::new(&m.label);
                     (b.left, b.fill) = (true, Color32::TRANSPARENT);
                     let r = Rect::from_min_max(at.min, egui::pos2(cut, at.bottom()));
@@ -601,10 +681,18 @@ fn bookmarks(ui: &mut Ui, i: &Item, st: &mut LoopUi, acts: &mut Vec<Act>) {
                         }
                     };
                     let ask = AskFor::new(&m.rename_ask, &m.rename);
-                    small(ui, 0.0, Sign::Pencil, &m.rename_ask.title, Act::Ask(ask));
+                    let done = just_copied(ui, st, &m.share);
+                    let s = if done { Sign::Tick } else { Sign::Copy };
+                    let tip = if done {
+                        "Copied"
+                    } else {
+                        "Copy a message with the loop, to send"
+                    };
+                    small(ui, 0.0, s, tip, Act::Copy(m.share.clone()));
+                    small(ui, 1.0, Sign::Pencil, &m.rename_ask.title, Act::Ask(ask));
                     small(
                         ui,
-                        1.0,
+                        2.0,
                         Sign::Bin,
                         "Delete the loop",
                         Act::Send(m.delete.clone()),
@@ -642,9 +730,10 @@ pub fn ask(ctx: &egui::Context, a: &mut AskFor) -> Option<Option<Vec<String>>> {
         (yes || enter, no)
     });
     let (yes, no) = r.inner;
-    let name = a.value.trim();
+    // (a pasted message can have line breaks, and a line is what's sent)
+    let name = a.value.split_whitespace().collect::<Vec<_>>().join(" ");
     if yes && !name.is_empty() {
-        let lines = a.lines.iter().map(|l| l.replace("{name}", name)).collect();
+        let lines = a.lines.iter().map(|l| l.replace("{name}", &name)).collect();
         return Some(Some(lines));
     }
     (no || r.should_close()).then_some(None)

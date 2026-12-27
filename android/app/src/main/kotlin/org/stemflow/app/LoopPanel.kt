@@ -1,6 +1,9 @@
 package org.stemflow.app
 
 import android.app.AlertDialog
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
 import android.graphics.Typeface
 import android.text.Editable
 import android.text.TextWatcher
@@ -15,6 +18,10 @@ import android.widget.LinearLayout.LayoutParams
 import android.widget.SeekBar
 import android.widget.Switch
 import android.widget.TextView
+import android.widget.Toast
+import com.google.mlkit.vision.barcode.common.Barcode
+import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
+import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
 import org.json.JSONArray
 import org.json.JSONObject
 import kotlin.math.abs
@@ -118,6 +125,9 @@ class LoopPanel(
         PanelKind.NUDGE -> NudgeWidget()
         PanelKind.SLIDER -> SliderWidget()
         PanelKind.LOOP_VIEW -> LoopViewWidget().also { views += it }
+        PanelKind.SHARE -> ShareWidget()
+        PanelKind.QR -> QrWidget()
+        PanelKind.SCAN -> ScanWidget()
         PanelKind.BOOKMARKS -> BookmarksWidget()
     }
 
@@ -176,6 +186,71 @@ class LoopPanel(
                 b.background = a.rounded(a.live, 19)
                 b.setTextColor(a.onAccent)
             }
+        }
+    }
+
+    inner class ShareWidget : Widget() {
+        private var o = JSONObject()
+        private val b: Button = a.button("", chip = true, weight = 0f) { Loops.share(a, o.optString("send")) }
+            .apply { isSingleLine = true }
+        override val view: View = b
+        override fun update(o: JSONObject) {
+            this.o = o
+            b.text = o.optString("label")
+            b.isEnabled = o.optBoolean("enabled", true)
+            b.alpha = if (b.isEnabled) 1f else 0.4f
+        }
+    }
+
+    /** A QR code, dark on white, for another phone to scan. */
+    inner class QrWidget : Widget() {
+        private var rows = listOf<String>()
+        private val paint = Paint()
+        override val view: View = object : View(a) {
+            override fun onDraw(c: Canvas) {
+                val n = rows.size
+                if (n == 0) return
+                // whole pixels a square, or a scanner sees seams
+                val px = (minOf(width, height) / n).coerceAtLeast(1)
+                val x0 = (width - n * px) / 2
+                val y0 = (height - n * px) / 2
+                fun square(x: Int, y: Int, size: Int, color: Int) {
+                    paint.color = color
+                    c.drawRect(x.toFloat(), y.toFloat(), (x + size).toFloat(), (y + size).toFloat(), paint)
+                }
+                square(x0, y0, n * px, Color.WHITE)
+                rows.forEachIndexed { y, r ->
+                    r.forEachIndexed { x, on -> if (on == '1') square(x0 + x * px, y0 + y * px, px, Color.BLACK) }
+                }
+            }
+        }.apply {
+            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, a.dp(200))
+            contentDescription = "A code to scan with stemflow on another phone"
+        }
+        override fun update(o: JSONObject) {
+            val now = lines(o.optJSONArray("rows"))
+            if (now != rows) { rows = now; view.invalidate() }
+        }
+    }
+
+    /** Google's scanner: a screen of its own, which needs no camera permission from us. */
+    inner class ScanWidget : Widget() {
+        private var o = JSONObject()
+        private val b: Button = a.button("", chip = true, weight = 0f) {
+            val options = GmsBarcodeScannerOptions.Builder().setBarcodeFormats(Barcode.FORMAT_QR_CODE).build()
+            GmsBarcodeScanning.getClient(a, options).startScan()
+                .addOnSuccessListener { code ->
+                    // (a command is one line)
+                    val said = code.rawValue.orEmpty().replace(Regex("\\s+"), " ").trim()
+                    if (said.isNotEmpty()) send(lines(o.optJSONArray("send")).map { it.replace("{name}", said) })
+                }
+                // (the first time, Play services may still be fetching it: it says so)
+                .addOnFailureListener { Toast.makeText(a, it.message ?: "Couldn't scan", Toast.LENGTH_LONG).show() }
+        }.apply { isSingleLine = true }
+        override val view: View = b
+        override fun update(o: JSONObject) {
+            this.o = o
+            b.text = o.optString("label")
         }
     }
 
@@ -493,8 +568,9 @@ class LoopPanel(
         private fun menu(m: JSONObject) {
             AlertDialog.Builder(a)
                 .setTitle(m.optString("label"))
-                .setItems(arrayOf("Rename", "Delete")) { _, which ->
-                    if (which == 0) ask(m.optJSONObject("rename_ask") ?: JSONObject(), lines(m.optJSONArray("rename")))
+                .setItems(arrayOf("Share", "Rename", "Delete")) { _, which ->
+                    if (which == 0) Loops.share(a, m.optString("share"))
+                    else if (which == 1) ask(m.optJSONObject("rename_ask") ?: JSONObject(), lines(m.optJSONArray("rename")))
                     else AlertDialog.Builder(a)
                         .setTitle("Delete this loop?")
                         .setMessage(m.optString("label"))

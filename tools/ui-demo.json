@@ -62,6 +62,159 @@
         },
         {
           "hidden": false,
+          "id": "share",
+          "items": [
+            {
+              "enabled": false,
+              "kind": "share",
+              "label": "Share all",
+              "send": "loop share all"
+            },
+            {
+              "accent": false,
+              "ask": {
+                "ok": "Add",
+                "text": "Paste the whole message you were sent.",
+                "title": "Add shared loops",
+                "value": ""
+              },
+              "enabled": true,
+              "kind": "button",
+              "label": "Paste code…",
+              "on": null,
+              "send": [
+                "loop paste {name}"
+              ]
+            }
+          ]
+        },
+        {
+          "hidden": false,
+          "id": "sync",
+          "items": [
+            {
+              "kind": "text",
+              "style": "normal",
+              "text": "Scan this or enter 482 913"
+            }
+          ]
+        },
+        {
+          "hidden": false,
+          "id": "qr",
+          "items": [
+            {
+              "kind": "qr",
+              "rows": [
+                "00000000000000000000000000000",
+                "00000000000000000000000000000",
+                "00000000000000000000000000000",
+                "00000000000000000000000000000",
+                "00001111111010110011111110000",
+                "00001000001011110010000010000",
+                "00001011101000111010111010000",
+                "00001011101011011010111010000",
+                "00001011101001010010111010000",
+                "00001000001001100010000010000",
+                "00001111111010101011111110000",
+                "00000000000011110000000000000",
+                "00001011011101100010010110000",
+                "00001101100001100010111100000",
+                "00000010101010100000000000000",
+                "00001000110011100110000100000",
+                "00000001001111001100111000000",
+                "00000000000011101010011110000",
+                "00001111111011100011100000000",
+                "00001000001011000010100010000",
+                "00001011101000100001011000000",
+                "00001011101011100010111100000",
+                "00001011101010101000100000000",
+                "00001000001000011110110000000",
+                "00001111111010111000101100000",
+                "00000000000000000000000000000",
+                "00000000000000000000000000000",
+                "00000000000000000000000000000",
+                "00000000000000000000000000000"
+              ]
+            }
+          ]
+        },
+        {
+          "hidden": true,
+          "id": "scan",
+          "items": [
+            {
+              "kind": "scan",
+              "label": "Scan a computer's code",
+              "send": [
+                "loop join {name}"
+              ]
+            }
+          ]
+        },
+        {
+          "hidden": false,
+          "id": "pair",
+          "items": [
+            {
+              "accent": false,
+              "ask": null,
+              "enabled": true,
+              "kind": "button",
+              "label": "Hide code",
+              "on": null,
+              "send": [
+                "loop pair"
+              ]
+            },
+            {
+              "accent": false,
+              "ask": {
+                "ok": "Pair",
+                "text": "Press Show code on it, on the same Wi-Fi, and enter the code here.",
+                "title": "Pair with another device",
+                "value": ""
+              },
+              "enabled": false,
+              "kind": "button",
+              "label": "Enter code…",
+              "on": null,
+              "send": [
+                "loop join {name}"
+              ]
+            }
+          ]
+        },
+        {
+          "hidden": true,
+          "id": "unpair",
+          "items": [
+            {
+              "accent": false,
+              "ask": null,
+              "enabled": true,
+              "kind": "button",
+              "label": "Add a device",
+              "on": null,
+              "send": [
+                "loop pair"
+              ]
+            },
+            {
+              "accent": false,
+              "ask": null,
+              "enabled": true,
+              "kind": "button",
+              "label": "Unpair",
+              "on": null,
+              "send": [
+                "loop unpair"
+              ]
+            }
+          ]
+        },
+        {
+          "hidden": false,
           "id": "info",
           "items": [
             {
@@ -937,7 +1090,8 @@
                         "title": "Rename the loop",
                         "value": "Riff"
                       },
-                      "search": "riff wave someone"
+                      "search": "riff wave someone",
+                      "share": "loop share 1700000000002"
                     }
                   ],
                   "title": "Wave — Someone"
@@ -961,7 +1115,8 @@
                         "title": "Rename the loop",
                         "value": "Intro"
                       },
-                      "search": "intro corcovado someone"
+                      "search": "intro corcovado someone",
+                      "share": "loop share 1700000000000"
                     },
                     {
                       "delete": [
@@ -980,7 +1135,8 @@
                         "title": "Rename the loop",
                         "value": "Bridge"
                       },
-                      "search": "bridge corcovado someone"
+                      "search": "bridge corcovado someone",
+                      "share": "loop share 1700000000001"
                     }
                   ],
                   "title": "Corcovado — Someone"
@@ -990,6 +1146,129 @@
               "no_match": "Nothing matches",
               "search_hint": "Search songs and loops",
               "title": "Bookmarks (3)"
+            }
+          ]
+        },
+        {
+          "hidden": false,
+          "id": "share",
+          "items": [
+            {
+              "enabled": true,
+              "kind": "share",
+              "label": "Share all",
+              "send": "loop share all"
+            },
+            {
+              "accent": false,
+              "ask": {
+                "ok": "Add",
+                "text": "Paste the whole message you were sent.",
+                "title": "Add shared loops",
+                "value": ""
+              },
+              "enabled": true,
+              "kind": "button",
+              "label": "Paste code…",
+              "on": null,
+              "send": [
+                "loop paste {name}"
+              ]
+            }
+          ]
+        },
+        {
+          "hidden": false,
+          "id": "sync",
+          "items": [
+            {
+              "kind": "text",
+              "style": "small",
+              "text": "Synced with Pixel 8 just now"
+            }
+          ]
+        },
+        {
+          "hidden": true,
+          "id": "qr",
+          "items": [
+            {
+              "kind": "qr",
+              "rows": []
+            }
+          ]
+        },
+        {
+          "hidden": true,
+          "id": "scan",
+          "items": [
+            {
+              "kind": "scan",
+              "label": "Scan a computer's code",
+              "send": [
+                "loop join {name}"
+              ]
+            }
+          ]
+        },
+        {
+          "hidden": true,
+          "id": "pair",
+          "items": [
+            {
+              "accent": false,
+              "ask": null,
+              "enabled": true,
+              "kind": "button",
+              "label": "Show code",
+              "on": null,
+              "send": [
+                "loop pair"
+              ]
+            },
+            {
+              "accent": false,
+              "ask": {
+                "ok": "Pair",
+                "text": "Press Show code on it, on the same Wi-Fi, and enter the code here.",
+                "title": "Pair with another device",
+                "value": ""
+              },
+              "enabled": true,
+              "kind": "button",
+              "label": "Enter code…",
+              "on": null,
+              "send": [
+                "loop join {name}"
+              ]
+            }
+          ]
+        },
+        {
+          "hidden": false,
+          "id": "unpair",
+          "items": [
+            {
+              "accent": false,
+              "ask": null,
+              "enabled": true,
+              "kind": "button",
+              "label": "Add a device",
+              "on": null,
+              "send": [
+                "loop pair"
+              ]
+            },
+            {
+              "accent": false,
+              "ask": null,
+              "enabled": true,
+              "kind": "button",
+              "label": "Unpair",
+              "on": null,
+              "send": [
+                "loop unpair"
+              ]
             }
           ]
         },

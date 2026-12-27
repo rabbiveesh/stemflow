@@ -27,6 +27,23 @@ pub struct Song {
     pub app: String,
 }
 
+/// The one way to write a recording's id: Spotify's tracks as `spotify:track:<id>`
+/// (its Linux app says `https://open.spotify.com/track/<id>`, the others the URI), so
+/// a loop saved on one platform finds its song on another. Other ids as they are.
+pub fn canonical_id(id: &str) -> String {
+    let track = id
+        .strip_prefix("https://open.spotify.com/")
+        // (a shared link can have the language first: intl-pt/track/...)
+        .and_then(|p| p.split_once("track/"))
+        .filter(|(lang, _)| lang.is_empty() || lang.starts_with("intl-"))
+        .map(|(_, t)| t)
+        .or_else(|| id.strip_prefix("/com/spotify/track/"));
+    match track {
+        Some(t) => format!("spotify:track:{}", t.split(['?', '/']).next().unwrap_or(t)),
+        None => id.to_string(),
+    }
+}
+
 impl Song {
     /// Same recording: the id when both have one, else the names.
     pub fn same(&self, o: &Song) -> bool {
@@ -375,5 +392,21 @@ mod tests {
         m.observe(Anchor::new(30 * RATE, 2_000, song("b"), 0));
         assert_eq!(m.ms_of(28.5 * RATE as f64).unwrap() / 100, 5);
         assert!(m.latest().unwrap().song.same(&song("b")));
+    }
+
+    #[test]
+    fn one_id_for_a_spotify_track() {
+        for id in [
+            "spotify:track:4uLU6h",
+            "https://open.spotify.com/track/4uLU6h",
+            "https://open.spotify.com/track/4uLU6h?si=abc",
+            "https://open.spotify.com/intl-pt/track/4uLU6h",
+            "/com/spotify/track/4uLU6h",
+        ] {
+            assert_eq!(canonical_id(id), "spotify:track:4uLU6h");
+        }
+        for id in ["", "https://example.com/track/1", "7E1F0A"] {
+            assert_eq!(canonical_id(id), id);
+        }
     }
 }

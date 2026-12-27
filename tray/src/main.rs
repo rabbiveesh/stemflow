@@ -76,6 +76,7 @@ impl Shared {
         match a {
             Act::Send(l) => self.job(Job::Send(l)),
             Act::Slide(k, l) => self.job(Job::Slide(k, l)),
+            Act::Copy(l) => self.job(Job::Copy(l)),
             Act::Ask(a) => *self.ask.lock().unwrap() = Some(a),
             Act::Toggle => self.job(Job::Toggle),
             Act::LoopWindow => self.show_loop(ctx, !self.open.loops.load(Relaxed)),
@@ -100,13 +101,18 @@ impl Shared {
         let ctx = ui.ctx().clone();
         let mut acts = Vec::new();
         {
-            let s = self.seen.lock().unwrap();
+            let mut s = self.seen.lock().unwrap();
+            let copy = s.copy.take();
             let why = match &s.state {
                 None => "stemflow is off",
                 Some(j) if j["loop"].is_null() => "No looping: there is no beat model",
                 Some(_) => "",
             };
             let st = &mut self.looper.lock().unwrap();
+            if let Some((line, text)) = copy {
+                ctx.copy_text(text);
+                st.copied = Some((line, Instant::now()));
+            }
             looper::draw(ui, s.loops.as_ref(), why, s.pic.as_ref(), st, &mut acts);
             self.open.bins.store(st.bins, Relaxed);
             let title = looper::title(s.loops.as_ref());

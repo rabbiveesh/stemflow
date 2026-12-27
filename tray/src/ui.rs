@@ -13,6 +13,8 @@ pub enum Act {
     Send(Vec<String>),
     /// A slider moving: only the last line for `key` counts.
     Slide(String, String),
+    /// Put the answer to this line on the clipboard.
+    Copy(String),
     /// Send these once there's a name.
     Ask(AskFor),
     Toggle,
@@ -127,6 +129,8 @@ pub enum Sign {
     Gear,
     Pencil,
     Bin,
+    Copy,
+    Tick,
 }
 
 pub fn sign(ui: &Ui, s: Sign, c: egui::Pos2, ink: Color32) {
@@ -158,6 +162,15 @@ pub fn sign(ui: &Ui, s: Sign, c: egui::Pos2, ink: Color32) {
                 v(-5.0, 5.0),
             ];
             p.add(path(at));
+        }
+        Sign::Copy => {
+            let one = |a, b| egui::Rect::from_min_max(a, b);
+            let inside = egui::StrokeKind::Middle;
+            p.rect_stroke(one(v(-2.0, -2.0), v(5.0, 5.5)), 1.5, thin, inside);
+            p.add(path(vec![v(-4.5, 2.5), v(-4.5, -5.0), v(2.5, -5.0)]));
+        }
+        Sign::Tick => {
+            p.add(path(vec![v(-4.5, 0.5), v(-1.0, 4.0), v(5.0, -4.0)]));
         }
         Sign::Bin => {
             p.add(path(vec![

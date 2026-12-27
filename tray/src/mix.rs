@@ -417,7 +417,10 @@ fn settings(ui: &mut Ui, p: Option<&MixPanel>, st: &mut MixUi, acts: &mut Vec<Ac
                 ui.add_space(3.0);
             }
             // not settings: only in the loop window
-            Item::Nudge { .. }
+            Item::Share { .. }
+            | Item::Qr { .. }
+            | Item::Scan { .. }
+            | Item::Nudge { .. }
             | Item::Slider { .. }
             | Item::LoopView { .. }
             | Item::Bookmarks { .. } => {}

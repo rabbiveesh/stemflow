@@ -204,6 +204,11 @@ fn the_loop_window_sends_what_it_is_told_to() {
             "{press}"
         );
     }
+    h.get_by_label("Copy a message with the loops, to send")
+        .click();
+    h.run_steps(2);
+    let copy = Act::Copy("loop share all".into());
+    assert_eq!(std::mem::take(&mut h.state_mut().acts), [copy]);
     h.get_by_label("Save…").click();
     h.run_steps(2);
     match &h.state().acts[..] {
