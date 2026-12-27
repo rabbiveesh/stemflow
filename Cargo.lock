@@ -1352,6 +1352,7 @@ dependencies = [
  "uds_windows",
  "windows",
  "windows-core",
+ "windows-future",
  "zbus",
 ]
 

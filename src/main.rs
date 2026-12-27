@@ -82,6 +82,16 @@ enum Cmd {
         #[arg(long, default_value = "spotify")]
         grab: String,
     },
+    /// What the app's media controls say, and with --seek, whether they can move it.
+    #[cfg(windows)]
+    Player {
+        /// The app: part of its name (case-insensitive).
+        #[arg(long, default_value = "spotify")]
+        grab: String,
+        /// Pause it, go to this second, and play it again.
+        #[arg(long)]
+        seek: Option<f32>,
+    },
     /// Run the streaming pipeline over a WAV file (44.1 kHz) and write the result.
     File {
         #[command(flatten)]
@@ -538,6 +548,19 @@ fn run() -> Result<()> {
             output,
             seconds,
         } => audio::passthrough(&grab, output, seconds),
+        #[cfg(windows)]
+        Cmd::Player { grab, seek } => {
+            let p = source::for_app(&grab);
+            println!("{:?}", p.now());
+            if let Some(s) = seek {
+                println!("pause: {}", p.pause());
+                println!("seek: {}", p.seek((s * 1000.0) as i64));
+                println!("play: {}", p.play());
+                std::thread::sleep(std::time::Duration::from_secs(1));
+                println!("{:?}", p.now());
+            }
+            Ok(())
+        }
         #[cfg(windows)]
         Cmd::Restore { grab } => audio::wasapi::restore(&grab),
         #[cfg(windows)]
