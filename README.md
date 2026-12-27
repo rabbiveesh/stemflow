@@ -306,10 +306,10 @@ stemflow restore      # --grab for an app other than Spotify
 ```
 
 `target/release/stemflow-tray.exe` (`tray/`) is the tray app, with the same mixer and loop
-window as the Mac's and GNOME's, drawn from what stemflow declares. It starts the `stemflow.exe`
-next to it, with flags from `STEMFLOW_ARGS` in `%LOCALAPPDATA%\stemflow\env` and the log in
-`stemflow.log` there. The hotkeys are the Mac's, with Ctrl+Alt for ⌃⌥. It also builds on Linux,
-without the icon and the hotkeys, to test its windows:
+window as the Mac's and GNOME's, drawn from what stemflow declares. It needs
+Rust 1.96 to build. It starts the `stemflow.exe` next to it, with flags from `STEMFLOW_ARGS` in
+`%LOCALAPPDATA%\stemflow\env` and the log in `stemflow.log` there. The hotkeys are the Mac's, with
+Ctrl+Alt for ⌃⌥. It also builds on Linux, without the icon and the hotkeys, to test its windows:
 
 ```bash
 cargo test -p stemflow-tray -- --include-ignored     # pictures in target/tray

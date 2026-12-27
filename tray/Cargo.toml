@@ -5,6 +5,7 @@ edition = "2021"
 description = "stemflow's Windows tray app: the mixer, the loop window and the hotkeys"
 license = "MIT"
 publish = false
+rust-version = "1.96"
 
 # Runs on Windows. It also builds on Linux, without the tray icon and the hotkeys, to
 # test the panels and take pictures of them.
