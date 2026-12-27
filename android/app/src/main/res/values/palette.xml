@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Generated from src/palette.rs by `cargo test`: don't edit. -->
+<resources>
+    <color name="ground">#231B26</color>
+    <color name="dark">#19131C</color>
+    <color name="side">#1E1721</color>
+    <color name="dim">#2C2330</color>
+    <color name="track">#352A39</color>
+    <color name="button">#3B2F40</color>
+    <color name="pressed">#4B3D51</color>
+    <color name="faint">#7A6E7E</color>
+    <color name="soft">#BBAEBF</color>
+    <color name="ink">#F4EEF2</color>
+    <color name="green">#B4C98A</color>
+    <color name="live">#E3A46F</color>
+    <color name="live_hover">#EDB88A</color>
+    <color name="water">#5AA9E0</color>
+    <color name="leaf">#6DBB5F</color>
+    <color name="water_deep">#2A78B0</color>
+    <color name="leaf_deep">#3F8A3A</color>
+    <color name="warn">#F6D32D</color>
+    <color name="band_fill">#6A6070</color>
+    <color name="band">#A79BAC</color>
+</resources>

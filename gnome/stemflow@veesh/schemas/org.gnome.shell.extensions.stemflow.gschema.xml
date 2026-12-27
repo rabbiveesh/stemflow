@@ -1,14 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <schemalist>
   <schema id="org.gnome.shell.extensions.stemflow" path="/org/gnome/shell/extensions/stemflow/">
-    <key name="advanced" type="b">
-      <default>false</default>
-      <summary>Separate bass and band sliders instead of one</summary>
-    </key>
-    <key name="experiments" type="b">
-      <default>false</default>
-      <summary>Show the model switcher</summary>
-    </key>
     <key name="slide-left" type="as">
       <default><![CDATA[['<Super>bracketleft']]]></default>
       <summary>Move toward bass solo</summary>

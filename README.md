@@ -65,7 +65,7 @@ removes the sink, which puts Spotify back on your normal output.
 
 Latency is roughly lookahead + hop + 0.3 s of buffer, so about 2.8 s by default.
 Level changes are applied as audio leaves for the speakers, so they're heard within
-about 0.1 s. The last levels are remembered in `~/.local/state/stemflow/levels`.
+about 0.1 s. The last mix is remembered in `~/.local/state/stemflow/mix.json`.
 
 ### Karaoke and other stems
 
@@ -83,8 +83,29 @@ an RTX 4060 laptop). Export the head once:
 
 The same goes for SW's other heads: `other` (what's left without bass, drums, vocals,
 piano and guitar, which in a jazz combo is the horns), `piano`, `guitar` and `drums`.
-A model file's suffix names its stem (`bsrofo_sw_other.onnx`), and the menu's Stem
-picker lists the stems there is a model for.
+A model file's suffix names its stem (`bsrofo_sw_other.onnx`), and the menu offers the
+instruments there is a model for.
+
+### The mixer
+
+The menu (Mac and GNOME) has a strip per instrument that's split out: its level (0–200%,
+with a notch at the original level), mute (**M**) and solo (**S**). The coloured dot puts
+an instrument back into the band, at once; the names under "In the band" split one out.
+Nobody picks a model for that: stemflow runs the one that splits out what you asked for
+with the fewest other stems, and of two alike the one you used last. That takes a few
+seconds to load, unless the model running has the instrument already. When no model has
+them all, the new instrument wins and the menu says what went back into the band. On a
+Mac it only uses BS-RoFormer models that have a Core ML package. The gear can still run a
+given model.
+
+It's all in `src/mixer.rs`: the panel is declared there once, both UIs draw it, and tests
+hold that every command has a control and every field is drawn. `mix panel` on the control
+socket (or D-Bus `MixPanel`) reads it and `mix ...` lines (D-Bus `Send`) change it. The mix
+is remembered in `~/.local/state/stemflow/mix.json`.
+
+To look at the UIs without audio or models: `tools/ui-demo.py` serves sample scenes on the
+session bus for GNOME, and `Stemflow --snapshot <dir> tools/ui-demo.json` draws the Mac's
+as PNGs (CI does, as the `mac-ui` artifact).
 
 ### Lead and rhythm guitar
 
@@ -114,22 +135,23 @@ output; the two-stem package costs the same as one stem.
 tools/.venv/bin/python -I tools/export_beat_this.py models/beats tools/.venv-gpu/lib/python3.10/site-packages
 ```
 
-Switch it on from the menu ("Beat click") or `busctl --user set-property org.stemflow.Control /org/stemflow/Control org.stemflow.Control Click b true`. `Meter` (beats per bar, 0 = auto) and `Feel` (0.5 half time, 1, 2 double time) set the bar lines and the beat; `Beats` says what the tracker found. Every 3 s it re-analyses the last 30 s of input (about 0.35 s on the GPU while separating). The input runs ahead of what you hear by the separator's lookahead, so the click comes from audio already analysed. A change of tempo or meter has to show up three times in a row (9 s) before the click follows it. `stemflow file --click in.wav out.wav` renders the same thing to a file.
+Switch it on from the menu's gear ("Click on every beat") or `busctl --user set-property org.stemflow.Control /org/stemflow/Control org.stemflow.Control Click b true`. `Meter` (beats per bar, 0 = auto) and `Feel` (0.5 half time, 1, 2 double time) set the bar lines and the beat; `Beats` says what the tracker found. Every 3 s it re-analyses the last 30 s of input (about 0.35 s on the GPU while separating). The input runs ahead of what you hear by the separator's lookahead, so the click comes from audio already analysed. A change of tempo or meter has to show up three times in a row (9 s) before the click follows it. `stemflow file --click in.wav out.wav` renders the same thing to a file.
 
 ### Looping
 
 With the beat model in place, `stemflow live` can loop what you just heard, snapped to
-the bars, from the Loop section of the menu (Mac and GNOME, as on Android):
+the bars, from the menu's buttons and the loop window (Mac and GNOME: it stays open while
+you play), or Android's Loops tab:
 
 - **1 bar · 2 · 4 · 8 bars** loop the last bars heard (`⌃⌥L` / `Super+Alt+L`: 4, or
   back to live); while a loop plays they resize it. **Live** goes back.
 - The **loop view**: the waveform with a bar either side, a tick on every beat,
   numbered bar lines and the playhead. Drag an end to move it (it snaps to the
-  beats); right-click a beat (or long-press it on GNOME, ⌃-click on the Mac) to make
+  beats); right-click or hold a beat (or ⌃-click it on the Mac) to make
   it bar 1.
 - **Beat · Bar · Phrase** sets what the edits step by; **Start**, **Move** (the whole
   loop, same length) and **End** move earlier ◀ or later ▶ by that much.
-- **Meter** and **feel** re-find the bars; **Speed** (40–120%), **Pitch** (±12
+- **Meter** and **feel** (under **Bars**) re-find the bars; **Speed** (40–120%), **Pitch** (±12
   semitones), **Keep pitch**, **Click**, and **From the top**.
 - With the player's song position (MPRIS on Linux; Spotify or Music over AppleScript
   on macOS), stemflow maps the buffer to song time, as the Android app does:
@@ -161,14 +183,14 @@ returns the loop for drawing, `loop panel` the panel) and D-Bus (`Loop`, `LoopVi
 
 The loop panel is declared once, in `src/loopdeck/panel.rs`: rows of items (text,
 button, switch, choice, nudge, slider, loop view, bookmarks) that send `loop ...`
-lines, which parse into one `Command` enum. The Mac and GNOME menus and the Android
+lines, which parse into one `Command` enum. The Mac and GNOME loop windows and the Android
 app's Loops and Bookmarks tabs only draw what the panel says, and the Android app runs
 the same deck through JNI (`android/core/src/deck.rs`). A test fails if a command has
 no control, and it regenerates `PanelKinds.swift`, `panelKinds.js` and `PanelKinds.kt`,
 so a new kind of item doesn't build on the Mac until `Loop.swift` draws it, nor on
 Android until `LoopPanel.kt` does (Swift's `switch` and Kotlin's `when` are
 exhaustive; CI compiles the Kotlin with `android/tools/kotlin-check.sh`), and fails the
-test until `loop.js` does.
+test until `loop-window.js` does.
 
 The loop itself is one state machine (`src/loopdeck/core.rs`). `src/loopdeck/sim.rs`
 runs it against a fake player and clock on click tracks, with scripted tests for
@@ -236,9 +258,8 @@ cargo build --release
 macos/install.sh            # builds ~/Applications/Stemflow.app and opens it (--login: start at login)
 ```
 
-The same menu as the GNOME extension: start/stop, the balance slider with a boost, or
-separate sliders, snap buttons, beat click with meter and feel, the stem and model
-pickers, and the stats line. It starts `stemflow live` itself (flags from
+The same mixer and loop window as on GNOME; the clef in the panel starts and stops
+stemflow, and the model, mono and beat click are behind the gear. It starts `stemflow live` itself (flags from
 `STEMFLOW_ARGS` in `~/.config/stemflow/env`, log in `~/Library/Logs/stemflow.log`), so
 the recording permission is asked for "Stemflow". Scrolling on the icon moves the mix.
 Hotkeys use ⌃⌥ where GNOME uses Super (⌘[ and ⌘] are Back and Forward in Mac apps):
@@ -276,8 +297,9 @@ A top-bar menu to start/stop stemflow and move the mix, plus hotkeys:
 | `Super+Alt+B` | start / stop |
 | `Super+Alt+L` | loop the last 4 bars, or back to live |
 
-Scrolling on the icon moves the mix too. "Separate sliders" in the menu gives the
-bass and the band a slider each. stemflow also serves `org.stemflow.Control` on the
+The menu is the mixer (above) with the loop's buttons; "Show the loop window" opens the
+rest of the loop's controls in a GTK window (`loop-window.js`, run with `gjs`). Scrolling on
+the icon moves the mix too. stemflow also serves `org.stemflow.Control` on the
 session bus (`busctl --user introspect org.stemflow.Control /org/stemflow/Control`),
 and the unit takes extra flags from `~/.config/stemflow/env`
 (`STEMFLOW_ARGS="--grab firefox"`).
@@ -303,8 +325,8 @@ with a 1 s hop. Windows of 5 s and up run out of the 8 GB in fp32.
   bass in the centre, and they miss bass panned to one side. On wide 1960s stereo
   (the Oscar Peterson Trio's *Night Train*), htdemucs_ft returned silence for a whole
   30 s clip; with mono input it found the bass in every second.
-- **Mono input and Mono output** are two toggles in every app's panel (the Mac and
-  GNOME loop panel, the Android Stems tab), remembered for each model. Mono input
+- **Mono input and Mono output** are two toggles in every app's panel (behind the
+  gear on the Mac and GNOME, the Android Stems tab), remembered for each model. Mono input
   is the fold above; it's where bass models start, but it leaves a voice's wide
   reverb in the band as an echo, so the rest start on stereo. Mono output folds
   what's played to mono, which cancels a hard-panned echo of what was removed.

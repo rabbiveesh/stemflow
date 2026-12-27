@@ -1,6 +1,7 @@
 //! The loop panel, declared once: every row of the Loops screen, what each control
-//! shows and what it sends, built from the loop's state. The macOS menu
-//! (macos/StemflowBar/Loop.swift), the GNOME extension (gnome/stemflow@veesh/loop.js)
+//! shows and what it sends, built from the loop's state. The macOS app
+//! (macos/StemflowBar/Loop.swift), GNOME's loop window
+//! (gnome/stemflow@veesh/loop-window.js)
 //! and the Android app (android/app/.../LoopPanel.kt) only draw it: they render a
 //! handful of item kinds (`Kind`) and send the lines they're given. So a feature
 //! added here is on every platform at once, and the tests below hold that:
@@ -202,6 +203,11 @@ fn plural(n: usize, one: &str) -> String {
 
 const METERS: [u32; 7] = [0, 2, 3, 4, 5, 6, 7];
 const FEELS: [(f32, &str); 3] = [(1.0, "As heard"), (0.5, "½×"), (2.0, "2×")];
+
+/// Rows that are settings rather than about the loop playing: the desktop UIs show
+/// them behind the mixer's gear (`crate::mixer`), not in the loop window.
+#[allow(dead_code)] // the Android core places its own
+pub const SETUP_ROWS: [&str; 2] = ["stems_only", "mono"];
 
 /// The panel for state `l`, with the beat options `meter` and `feel` and the saved
 /// loops `marks`.
@@ -664,7 +670,7 @@ pub fn js_kinds() -> String {
     let kinds: Vec<String> = Kind::iter().map(|k| format!("'{}'", k.name())).collect();
     format!(
         "/* Generated from src/loopdeck/panel.rs by `cargo test`: don't edit.\n \
-         * The kinds of item in the loop panel; loop.js draws each one (checked by\n \
+         * The kinds of item in the loop panel; loop-window.js draws each one (checked by\n \
          * that test). */\nvar KINDS = [{}];\n",
         kinds.join(", ")
     )
@@ -690,15 +696,13 @@ pub fn kotlin_kinds() -> String {
     )
 }
 
+/// Sample states and saved loops, for the tests and the UI demo (`crate::mixer`).
 #[cfg(test)]
-mod tests {
+pub mod demo {
     use super::*;
-    use crate::loopdeck::command::{Command, Verb};
     use crate::songmap::Song;
-    use std::collections::HashSet;
-    use strum::IntoEnumIterator;
 
-    fn states() -> Vec<State> {
+    pub fn states() -> Vec<State> {
         let base = State {
             title: s("Corcovado"),
             artist: s("Getz/Gilberto"),
@@ -756,7 +760,7 @@ mod tests {
         ]
     }
 
-    fn marks() -> Vec<Bookmark> {
+    pub fn marks() -> Vec<Bookmark> {
         let song = |t: &str| Song {
             id: format!("spotify:track:{t}"),
             title: t.into(),
@@ -783,6 +787,15 @@ mod tests {
         }
         v
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::demo::{marks, states};
+    use super::*;
+    use crate::loopdeck::command::{Command, Verb};
+    use std::collections::HashSet;
+    use strum::IntoEnumIterator;
 
     fn panels() -> Vec<Panel> {
         let mut out = Vec::new();
@@ -875,11 +888,11 @@ mod tests {
         }
         assert!(stale.is_empty(), "regenerated {stale:?}: commit them");
         // GNOME: a case in the renderer for each kind
-        let js = std::fs::read_to_string(root.join("gnome/stemflow@veesh/loop.js")).unwrap();
+        let js = std::fs::read_to_string(root.join("gnome/stemflow@veesh/loop-window.js")).unwrap();
         for k in Kind::iter() {
             assert!(
                 js.contains(&format!("case '{}':", k.name())),
-                "loop.js draws no `{}`",
+                "loop-window.js draws no `{}`",
                 k.name()
             );
         }

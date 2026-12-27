@@ -6,15 +6,13 @@ import java.io.File
 /**
  * The models on the phone: every `<name>_<stem>_<samples>.tflite` in the app's files
  * (android/tools/export_litert.py names them so), e.g. `ft2_bass_344064.tflite`.
- * As on the desktop, the controls act on one stem at a time (bass, vocals for karaoke,
- * other for the horns, ...), and each stem remembers the model last used for it.
+ * Nobody has to pick one: the mixer runs the one that splits out the instruments asked
+ * for (src/mixer.rs, through Mix.kt).
  */
 object Models {
-    /** `stem`: the Stem picker entry ("bass+vocals"), `stemLabel` its label, `stems` the
-     *  model's stems in order, `rank` its place in the picker: all from the core. */
+    /** `stem`: its stems joined ("bass+vocals"), `stems` those in order: from the core. */
     class Model(
-        val file: File, val name: String, val stem: String, val samples: Int,
-        val stemLabel: String, val stems: List<String>, val rank: Int,
+        val file: File, val name: String, val stem: String, val samples: Int, val stems: List<String>,
     ) {
         val id get() = file.name.removeSuffix(".tflite")
         val seconds get() = samples / 44100f
@@ -40,7 +38,7 @@ object Models {
         val base = m.groupValues[1]
         val info = try { Native.modelStem(base) } catch (e: RuntimeException) { return null }
         val key = info[0]
-        return Model(f, base.removeSuffix("_$key"), key, m.groupValues[2].toInt(), info[1], info.drop(3), info[2].toInt())
+        return Model(f, base.removeSuffix("_$key"), key, m.groupValues[2].toInt(), info.drop(3))
     }
 
     fun all(c: Context): List<Model> =
@@ -49,37 +47,10 @@ object Models {
             .mapNotNull { model(it) }
             .sortedWith(compareBy({ it.name }, { -it.samples }))
 
-    /** A Stem picker entry's label, from the core. */
-    fun stemLabel(c: Context, stem: String) = all(c).firstOrNull { it.stem == stem }?.stemLabel ?: stem
-
-    /** The model's stems for a picker entry ("bass+vocals" -> bass, vocals). */
-    fun stemsOf(c: Context, stem: String) = all(c).firstOrNull { it.stem == stem }?.stems ?: stem.split('+')
-
     private fun prefs(c: Context) = c.getSharedPreferences("models", Context.MODE_PRIVATE)
 
-    /** The stems there is a model for, in the core's menu order. */
-    fun stems(c: Context): List<String> =
-        all(c).sortedWith(compareBy({ it.rank }, { it.stem })).map { it.stem }.distinct()
-
-    /** The stem the controls act on: the one picked, while there is a model for it. */
-    fun target(c: Context): String {
-        val p = prefs(c)
-        // "karaoke" is the switch this picker replaced.
-        val saved = p.getString("stem", null) ?: if (p.getBoolean("karaoke", false)) "vocals" else "bass"
-        val have = stems(c)
-        return if (saved in have) saved else have.firstOrNull() ?: "bass"
-    }
-
-    fun setTarget(c: Context, stem: String) = prefs(c).edit().putString("stem", stem).remove("karaoke").apply()
-
-    fun choices(c: Context) = all(c).filter { it.stem == target(c) }
-
-    fun current(c: Context): Model? {
-        val list = choices(c)
-        val saved = prefs(c).getString("model_" + target(c), null)
-        // Default: the newest file, i.e. the one pushed last.
-        return list.firstOrNull { it.id == saved } ?: list.maxByOrNull { it.file.lastModified() }
-    }
+    /** The model playing, or the one to start with. */
+    fun current(c: Context): Model? = Native.mixModel().let { id -> all(c).firstOrNull { it.id == id } }
 
     /**
      * The beat tracker: a Beat This! LiteRT export (tools/export_beat_this_litert.py),
@@ -95,11 +66,6 @@ object Models {
     }
 
     fun selectBeatModel(c: Context, name: String) = prefs(c).edit().putString("beat_model", name).apply()
-
-    fun select(c: Context, m: Model) {
-        prefs(c).edit().putString("model_" + m.stem, m.id).apply()
-        applyMono(c, m)
-    }
 
     /**
      * Mono input and output are the core's (src/mono.rs), remembered for each model and

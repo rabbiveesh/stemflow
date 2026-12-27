@@ -9,6 +9,11 @@
 //! set stem_level 2 0.5       stem 2 of the state's `stems` (0 = the target) at 50%
 //! nudge 0.1
 //! snap solo|full|nobass|novocals
+//! toggle solo|nobass         snap there, or back if it's already so
+//! mix solo piano on          the mixer (src/mixer.rs): level <strip> <0..2>,
+//!                            mute|solo <strip> on|off, split <instrument> on|off, full,
+//!                            model <id>, click on|off
+//! mix panel                  -> the mixer to show (src/mixer.rs), not the state
 //! loop 4                     loop the last 4 bars (or resize the loop playing)
 //! loop live                  back to the live stream (and the rest of
 //!                            src/loopdeck/command.rs: top, move <da> <db>, unit <u>,
@@ -106,6 +111,14 @@ fn handle(conn: UnixStream, ctl: &Control, info: &Info) -> Result<()> {
             out.write_all(b"\n")?;
             continue;
         }
+        // `mix panel`: the mixer, instead of the state
+        if line.trim() == "mix panel" {
+            let small = crate::mixer::info(ctl, &info.app, info.latency, info.hop);
+            let models = crate::models::scan(&info.models);
+            out.write_all(ctl.mix_panel(&models, &small).json().as_bytes())?;
+            out.write_all(b"\n")?;
+            continue;
+        }
         // `loop view <bins>`: the loop for drawing, instead of the state
         if let Some(n) = line.trim().strip_prefix("loop view") {
             let bins = n.trim().parse().unwrap_or(200);
@@ -148,6 +161,13 @@ fn request(line: &str, ctl: &Control, info: &Info) -> Result<()> {
             });
             return Ok(());
         }
+        "toggle" => {
+            let name = a.context("toggle what?")?;
+            ctl.toggle_snap(name)
+                .with_context(|| format!("unknown snap `{name}`"))?;
+        }
+        // (saved below, as every change to the mix is)
+        "mix" => ctl.line(line, &info.models)?,
         "loop" => {
             // the rest of the line: `loop move 1 -1` has three words
             let rest = line.trim().strip_prefix("loop").unwrap_or("").trim();
@@ -172,10 +192,7 @@ fn request(line: &str, ctl: &Control, info: &Info) -> Result<()> {
                 let id = b.context("which model?")?;
                 let m = crate::models::find(&info.models, id)
                     .with_context(|| format!("no model `{id}`"))?;
-                if m.id != ctl.model() {
-                    ctl.request_model(&m.id, &m.label);
-                }
-                return Ok(());
+                ctl.choose_model(&m);
             }
             "click" => {
                 let on = matches!(b, Some("1" | "true" | "on"));

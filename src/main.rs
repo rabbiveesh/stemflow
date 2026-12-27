@@ -4,11 +4,15 @@ mod bookmarks;
 mod control;
 #[cfg(target_os = "macos")]
 mod coreml;
+#[cfg(target_os = "linux")]
+mod dbus;
 mod loopdeck;
 mod looper;
+mod mixer;
 mod model;
 mod models;
 mod mono;
+mod palette;
 mod socket;
 mod songmap;
 mod source;
@@ -251,6 +255,14 @@ impl Opts {
         self.device == Device::Coreml
             && model::coreml_package(&onnx, &format!(".t{}", 1 + secs(self.window) / 512)).is_some()
     }
+    /// Whether a model can run live here: on Core ML, BS-RoFormer needs its package
+    /// for the window (without one it runs on the CPU, far too slowly).
+    fn keeps_up(&self, m: &models::Model) -> bool {
+        self.device != Device::Coreml
+            || m.arch != models::Arch::Bsrofo
+            || model::coreml_package(&m.path, &format!(".t{}", 1 + secs(self.window) / 512))
+                .is_some()
+    }
     fn target(&self) -> Target {
         self.target.unwrap_or(Target::Bass)
     }
@@ -408,6 +420,9 @@ fn main() -> Result<()> {
             let ctl = levels(&opts, target, &extras, true);
             let id = m.as_ref().map_or("ensemble", |m| &m.id);
             ctl.set_model(id);
+            // The mixer picks models by instrument: only ones that run live here.
+            let o = opts.clone();
+            let _ = ctl.keeps_up.set(Box::new(move |m| o.keeps_up(m)));
             select_mono(&opts, id, target);
             control::load_beat_options(&ctl);
             // The separator's runtime is loaded by now; the tracker shares it.
@@ -471,7 +486,7 @@ fn main() -> Result<()> {
             );
             // Off the bus is fine (e.g. no session bus over ssh): CLI flags still work.
             #[cfg(target_os = "linux")]
-            let _bus = control::serve(
+            let _bus = dbus::serve(
                 ctl.clone(),
                 opts.models.clone(),
                 &grab,
@@ -586,7 +601,7 @@ fn main() -> Result<()> {
     }
 }
 
-/// Starting levels: explicit flags, else the remembered ones, else bass solo.
+/// Starting levels: explicit flags, else the mix as it was left, else bass solo.
 fn levels(
     o: &Opts,
     target: &'static str,
@@ -595,14 +610,8 @@ fn levels(
 ) -> std::sync::Arc<control::Control> {
     let ctl = control::Control::new(target, 1.0, 0.0);
     ctl.set_extras(extras);
-    if let Some((a, b, rest)) = remember
-        .then(|| control::load_levels(&ctl.levels_key()).or_else(|| control::load_levels(target)))
-        .flatten()
-    {
-        ctl.set_levels(a, b);
-        for i in 0..control::MAX_EXTRAS {
-            ctl.set_extra_level(i, rest.get(i).copied().unwrap_or(1.0));
-        }
+    if remember {
+        ctl.load_mix();
     }
     if let Some(v) = o.second {
         ctl.set_second_level(v / 100.0);
