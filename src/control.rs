@@ -154,6 +154,10 @@ impl Control {
             self.touch();
             return Ok(());
         }
+        if let Some(r) = crate::sync::command(&c) {
+            self.touch();
+            return r;
+        }
         let d = self
             .deck
             .get()
@@ -186,6 +190,7 @@ impl Control {
                     self.meter(),
                     self.feel(),
                     &crate::bookmarks::all(),
+                    &crate::sync::view(),
                 )
                 .json()
             },

@@ -35,6 +35,8 @@ mod models;
 mod mono;
 #[path = "../../../src/palette.rs"]
 mod palette;
+#[path = "../../../src/share.rs"]
+mod share;
 #[path = "../../../src/songmap.rs"]
 mod songmap;
 #[path = "../../../src/spec.rs"]
@@ -43,6 +45,8 @@ mod spec;
 mod stream;
 #[path = "../../../src/stretch.rs"]
 mod stretch;
+#[path = "../../../src/sync.rs"]
+mod sync;
 
 use anyhow::{ensure, Result};
 use jni::objects::{JClass, JDoubleArray, JFloatArray, JString};

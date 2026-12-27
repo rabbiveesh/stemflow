@@ -56,6 +56,14 @@ pub enum Command {
     MonoIn(bool),
     /// Fold what's played to mono (cancels a hard-panned echo), for the model playing.
     MonoOut(bool),
+    /// Show a code to pair another device with (or stop): `crate::sync`.
+    Pair,
+    /// Pair with the device showing this code.
+    Join(String),
+    /// Forget the devices paired with.
+    Unpair,
+    /// Save the loops in a message someone sent (`crate::share`).
+    Paste(String),
 }
 
 /// What the panel's ◀ ▶ step by: a beat, a bar, or the loop's own length.
@@ -108,7 +116,8 @@ impl FromStr for Command {
     /// `speed <x>`, `pitch <semitones>`, `keep_pitch on|off`, `repair`,
     /// `save <name>`, `recall <created>`, `rename <created> <name>`,
     /// `delete <created>`, `playpause`, `stems_only on|off`, `mono_in on|off`,
-    /// `mono_out on|off`.
+    /// `mono_out on|off`, `pair`, `join <code>`, `unpair`,
+    /// `paste <message>`.
     fn from_str(cmd: &str) -> Result<Command> {
         let cmd = cmd.trim();
         let mut w = cmd.split_whitespace();
@@ -187,6 +196,16 @@ impl FromStr for Command {
             "stems_only" => Command::StemsOnly(on(w.next())?),
             "mono_in" => Command::MonoIn(on(w.next())?),
             "mono_out" => Command::MonoOut(on(w.next())?),
+            "pair" => Command::Pair,
+            "join" => {
+                let code = rest(1);
+                if code.is_empty() {
+                    bail!("join with which code?");
+                }
+                Command::Join(code)
+            }
+            "unpair" => Command::Unpair,
+            "paste" => Command::Paste(rest(1)),
             n => match n.parse::<usize>() {
                 Ok(bars) if (1..=64).contains(&bars) => Command::Bars(bars),
                 _ => bail!("unknown loop command `{n}`"),
@@ -202,7 +221,12 @@ impl fmt::Display for Command {
         let w = Verb::from(self).word();
         match self {
             Command::Bars(n) => write!(f, "{n}"),
-            Command::Live | Command::Top | Command::Repair | Command::PlayPause => f.write_str(w),
+            Command::Live
+            | Command::Top
+            | Command::Repair
+            | Command::PlayPause
+            | Command::Pair
+            | Command::Unpair => f.write_str(w),
             Command::Unit(u) => write!(f, "{w} {u}"),
             Command::Meter(m) => write!(f, "{w} {m}"),
             Command::Feel(x) => write!(f, "{w} {x}"),
@@ -217,7 +241,7 @@ impl fmt::Display for Command {
                 write!(f, "{w} {}", onoff(*v))
             }
             Command::Speed(x) | Command::Pitch(x) => write!(f, "{w} {x}"),
-            Command::Save(name) => write!(f, "{w} {name}"),
+            Command::Save(x) | Command::Join(x) | Command::Paste(x) => write!(f, "{w} {x}"),
             Command::Recall(c) | Command::Delete(c) => write!(f, "{w} {c}"),
             Command::Rename { created, name } => write!(f, "{w} {created} {name}"),
         }
@@ -256,6 +280,10 @@ impl Command {
                 Verb::StemsOnly => Command::StemsOnly(true),
                 Verb::MonoIn => Command::MonoIn(true),
                 Verb::MonoOut => Command::MonoOut(false),
+                Verb::Pair => Command::Pair,
+                Verb::Join => Command::Join("482 913".into()),
+                Verb::Unpair => Command::Unpair,
+                Verb::Paste => Command::Paste("A loop: stemflow1.eJw".into()),
             })
             .collect()
     }

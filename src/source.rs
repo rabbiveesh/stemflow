@@ -112,9 +112,9 @@ mod mpris {
             }
             let trackid = get("mpris:trackid");
             // a recording's id: its URL (Spotify: open.spotify.com/track/…, which
-            // `open` turns into spotify:track:…), else the player's track id
+            // becomes spotify:track:… as on other platforms), else the player's track id
             let url = get("xesam:url");
-            let id = if url.is_empty() { trackid.clone() } else { url };
+            let id = crate::songmap::canonical_id(if url.is_empty() { &trackid } else { &url });
             let us = p.get("Position").and_then(|v| i64::try_from(&**v).ok())?;
             let playing = p.get("PlaybackStatus").map(|v| text(v)).as_deref() == Some("Playing");
             // µs, as an i64 or a u64 depending on the player
@@ -183,13 +183,7 @@ impl Source for Player {
         self.set_position(&trackid, ms)
     }
     fn open(&self, song: &Song) -> bool {
-        let id = song.id.as_str();
-        // Spotify gives its tracks as https://open.spotify.com/track/<id>
-        let uri = match id.strip_prefix("https://open.spotify.com/track/") {
-            Some(t) => format!("spotify:track:{}", t.split('?').next().unwrap_or(t)),
-            None => id.to_string(),
-        };
-        !uri.is_empty() && self.call("OpenUri", &(uri,))
+        !song.id.is_empty() && self.call("OpenUri", &(song.id.as_str(),))
     }
 }
 

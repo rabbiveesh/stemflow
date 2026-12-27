@@ -651,7 +651,7 @@ impl Control {
             setup: self.setup(models, info, deck.as_ref()),
         };
         if let Some(d) = &deck {
-            let l = panel::build(d, self.meter(), self.feel(), &[]);
+            let l = panel::build(d, self.meter(), self.feel(), &[], &Default::default());
             let item = |row: &str, k: usize| {
                 let r = l.rows.iter().find(|r| r.id == row);
                 r.and_then(|r| r.items.get(k)).cloned()
@@ -707,7 +707,7 @@ impl Control {
         ));
         // the loop panel's own settings, which aren't about the loop playing
         if let Some(d) = deck {
-            let l = panel::build(d, self.meter(), self.feel(), &[]);
+            let l = panel::build(d, self.meter(), self.feel(), &[], &Default::default());
             rows.extend(
                 l.rows
                     .into_iter()
@@ -1106,10 +1106,10 @@ mod tests {
             c.mix_command(l, &all()).unwrap();
         }
         let info = "spotify · 2.8 s behind · model 0.33 s of 1.0 s";
-        let scene = |st: &State, marks: &[crate::bookmarks::Bookmark]| {
+        let scene = |st: &State, marks: &[crate::bookmarks::Bookmark], sync| {
             serde_json::json!({
                 "mix": c.mix_panel_with(&all(), info, Some(st.clone())),
-                "loop": panel::build(st, 4, 1.0, marks),
+                "loop": panel::build(st, 4, 1.0, marks, &sync),
             })
         };
         let (states, marks) = (panel::demo::states(), panel::demo::marks());
@@ -1128,7 +1128,7 @@ mod tests {
             "start": 400, "end": 2000, "playhead": 910, "beats": beats, "peaks": peaks,
         });
         let want = serde_json::json!({
-            "live": scene(live, &[]), "looping": scene(looping, &marks), "view": view,
+            "live": scene(live, &[], panel::demo::pairing()), "looping": scene(looping, &marks, panel::demo::synced()), "view": view,
         });
         let want = serde_json::to_string_pretty(&want).unwrap() + "\n";
         let f = Path::new(env!("CARGO_MANIFEST_DIR")).join("tools/ui-demo.json");

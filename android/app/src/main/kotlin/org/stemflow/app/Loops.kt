@@ -1,6 +1,7 @@
 package org.stemflow.app
 
 import android.content.Context
+import android.content.Intent
 import org.json.JSONObject
 
 /**
@@ -82,11 +83,29 @@ object Loops {
                 CaptureService.recallWhenOn(created)
                 return null
             }
-            "rename", "delete", "mono_in", "mono_out" -> return Native.idleCommand(dir(c), line)
+            "rename", "delete", "mono_in", "mono_out", "pair", "join", "unpair", "paste" -> return Native.idleCommand(dir(c), line)
             else -> return if (CaptureService.running) "Looping isn't ready yet" else "Switch stemflow on first"
         }
         Control.saveBeats(c)
         return null
+    }
+
+    /** The message for a panel's share line, to the app the person picks. */
+    fun share(c: Context, line: String) {
+        val text = Native.shareText(dir(c), line) ?: return
+        val i = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text)
+        c.startActivity(Intent.createChooser(i, null))
+    }
+
+    @Volatile private var visible = false
+
+    /** Sync the saved loops with the person's other devices (src/sync.rs) while the
+     *  app is on screen or stemflow is on; `visible` when that changed. */
+    fun sync(c: Context, visible: Boolean = this.visible) {
+        this.visible = visible
+        val name = android.provider.Settings.Global.getString(c.contentResolver, "device_name")
+        Native.syncActive(dir(c), name?.takeIf { it.isNotBlank() } ?: android.os.Build.MODEL,
+            visible || CaptureService.running)
     }
 
     /** `m:ss` */
