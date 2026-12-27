@@ -41,7 +41,7 @@ use windows::Win32::System::Diagnostics::ToolHelp::{
 };
 use windows::Win32::System::Threading::AvSetMmThreadCharacteristicsW;
 use windows::Win32::System::Variant::VT_BLOB;
-use windows_core::{implement, w, Interface, Ref, BOOL, GUID, PWSTR};
+use windows_core::{implement, w, Interface, Ref, BOOL, PWSTR};
 
 pub mod mute_test;
 
@@ -346,9 +346,10 @@ impl Loopback {
                     hns(200),
                     0,
                     &stereo(rate),
-                    // A session of its own: in our default one, the volume the mixer has
-                    // for stemflow applied to the recording as well as to the output.
-                    Some(&GUID::new()?),
+                    // (The mixer's volume for stemflow applies to this recording as well
+                    // as to our output, so turning stemflow down there counts twice. A
+                    // session of its own for this stream didn't change that.)
+                    None,
                 )
                 .context("opening the loopback")?;
             let capture: IAudioCaptureClient = client.GetService()?;
