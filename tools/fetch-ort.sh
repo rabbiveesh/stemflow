@@ -30,7 +30,14 @@ esac
 
 curl -fsSL -o "$tmp/ort.nupkg" \
   "https://api.nuget.org/v3-flatcontainer/$package/$ORT_VERSION/$package.$ORT_VERSION.nupkg"
-unzip -q "$tmp/ort.nupkg" "runtimes/$platform/native/*" -d "$tmp/pkg"
+if [[ $platform == win-x64 ]]; then
+  # Git Bash has no unzip, and its tar can't read zips; Windows' own tar can.
+  mkdir "$tmp/pkg"
+  "$(cygpath "$SYSTEMROOT")/System32/tar.exe" -xf "$(cygpath -w "$tmp/ort.nupkg")" \
+    -C "$(cygpath -w "$tmp/pkg")" "runtimes/$platform/native/*"
+else
+  unzip -q "$tmp/ort.nupkg" "runtimes/$platform/native/*" -d "$tmp/pkg"
+fi
 rm -rf "$dest" && mkdir -p "$dest/lib"
 cp -a "$tmp"/pkg/runtimes/$platform/native/* "$dest/lib/"
 chmod 755 "$dest"/lib/*
