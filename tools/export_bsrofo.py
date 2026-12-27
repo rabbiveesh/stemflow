@@ -57,11 +57,12 @@ Loader.add_constructor("tag:yaml.org,2002:python/tuple", lambda l, n: tuple(l.co
 # A fine-tune of SW (stemflow out/scripts/pianolr_train*.py) adds two stems: the lead and the rest
 # of one of SW's instruments, named here lead_<instrument> and rhythm_<instrument> (guitar) or
 # comp_<instrument> (piano). Its checkpoint holds the trained head ("piano_lead", whatever the
-# instrument), the whole-instrument head when "whole" ("piano_comp"), and SW's last `unfreeze`
-# transformer layers + final norm as it retrained them ("tail"). With "comp_primary" the trained
-# head is the rest (the comp) and the lead is the whole minus it; otherwise the trained head is the
-# lead and the rest is the whole minus it. Without a whole head the whole is SW's stock head of that
-# instrument, on SW's own last layers.
+# instrument; "piano_comp" when comp_primary), the whole-instrument head when "whole" ("piano_comp",
+# or "piano_whole" when comp_primary), and SW's last `unfreeze` transformer layers + final norm as
+# it retrained them ("tail"). With "comp_primary" the trained head is the rest (the comp) and the
+# lead is the whole minus it; otherwise the trained head is the lead and the rest is the whole minus
+# it. Without a whole head the whole is SW's stock head of that instrument, on SW's own last layers
+# (a second branch of the trunk: on the phone that costs ~30% more per run).
 REST = {"guitar": "rhythm", "piano": "comp"}
 
 
@@ -110,11 +111,15 @@ def finetune_spec(m, inst, sd):
     idx = inst.index(sd.get("stem", "piano"))
     stock = m.mask_estimators[idx]
     trained = copy.deepcopy(stock)
-    trained.load_state_dict(sd["piano_lead"])
+    # comp_primary checkpoints (pianolr_train_comp.py --comp-primary) train the comp head slot,
+    # "piano_comp", and keep a whole head of their own in "piano_whole"; their "piano_lead" is an
+    # untrained leftover of the run they started from.
+    cp = bool(sd.get("comp_primary"))
+    trained.load_state_dict(sd["piano_comp" if cp else "piano_lead"])
     whole = None
     if sd.get("whole"):
         whole = copy.deepcopy(stock)
-        whole.load_state_dict(sd["piano_comp"])
+        whole.load_state_dict(sd["piano_whole" if cp else "piano_comp"])
         whole.requires_grad_(False)
     return dict(k=k, tail=tail, trained=trained.requires_grad_(False), whole=whole, stock=idx,
                 primary="rest" if sd.get("comp_primary") else "lead")
