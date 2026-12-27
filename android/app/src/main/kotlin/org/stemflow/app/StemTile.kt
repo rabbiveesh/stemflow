@@ -4,7 +4,7 @@ import android.content.Intent
 import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
 
-/** Quick Settings tile: bass isolation on/off (helper source), like the menu's switch. */
+/** Quick Settings tile: stemflow on/off (helper source), like the menu's switch. */
 class StemTile : TileService() {
     override fun onStartListening() = refresh()
 
@@ -20,8 +20,8 @@ class StemTile : TileService() {
     private fun refresh() {
         qsTile?.apply {
             state = if (CaptureService.running) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE
-            label = "Bass isolation"
-            subtitle = if (CaptureService.running) Control.describe() else "Off"
+            label = "stemflow"
+            subtitle = if (CaptureService.running) Mix.describe() else "Off"
             updateTile()
         }
     }

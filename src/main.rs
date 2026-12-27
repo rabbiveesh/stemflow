@@ -4,6 +4,8 @@ mod bookmarks;
 mod control;
 #[cfg(target_os = "macos")]
 mod coreml;
+#[cfg(target_os = "linux")]
+mod dbus;
 mod loopdeck;
 mod looper;
 mod mixer;
@@ -484,7 +486,7 @@ fn main() -> Result<()> {
             );
             // Off the bus is fine (e.g. no session bus over ssh): CLI flags still work.
             #[cfg(target_os = "linux")]
-            let _bus = control::serve(
+            let _bus = dbus::serve(
                 ctl.clone(),
                 opts.models.clone(),
                 &grab,

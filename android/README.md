@@ -207,8 +207,8 @@ adb shell "cd /data/local/tmp/stemflow && LD_LIBRARY_PATH=. ./stemflow-bench bea
 
 `core/` is a Rust `cdylib` (JNI) holding the separator on LiteRT/GPU (`bench/src/litert.rs`), the desktop's STFT and sliding-window streaming (`src/spec.rs`, `src/stream.rs`, by path), and a mixer with the desktop's loudness curve and limiter. `app/` is a Kotlin app (no AndroidX):
 
-- **Main screen**, modelled on the GNOME menu: Bass isolation switch, what the mix is, the Solo ↔ No bass balance line (detent at the full mix), Boost to 200%, the Bass solo / Full mix / No bass snaps, a status line.
-- **Karaoke switch and Model picker**, as in the menu: models are the `<name>_<stem>_<samples>.tflite` files in the app's files; Karaoke needs a `vocals` one and switches the target (labels follow: "Vocals solo", "No vocals"). A model picked while running is swapped in live (5–8 s to load on a Pixel 10a; the old one is freed first, so memory stays near 0.9 GB). Each target remembers its own levels: bass starts at Bass solo, karaoke at No vocals.
+- **Stems tab**: the desktop's mixer (`src/mixer.rs`, drawn by `MixPanel.kt`, reached through `core/src/mix.rs`): a strip for each instrument that's split out (level to 200%, mute, solo), and "+ Piano" and so on for what's still in the band. The dot folds an instrument back into the band. What's set once is behind the settings button: the model, mono in and out, stems only when looping, the tile.
+- **Models** are the `<name>_<stem>_<samples>.tflite` files in the app's files (`bsrofo_sw_bass+vocals_...`, `ft2_bass_...`). Nobody has to pick one: splitting an instrument out runs one that has it along with the others that are out. It is swapped in live (5–8 s to load on a Pixel 10a; the old one is freed first, so memory stays near 0.9 GB); if it can't be loaded, the old one comes back. Each instrument keeps its level.
 - **Notification** with the three snaps, and a **Quick Settings tile** for on/off ("Add quick tile" on the main screen).
 - **Sources:** the shell-uid helper (default; takes whatever app is playing, Spotify included, see below), or Android's screen-capture consent ("Use screen capture instead"; only for apps that allow capture, and the original keeps playing).
 - **Threads:** reader (source → 2 s hops) → worker (separator) → player (20 ms blocks, levels applied at playback so the controls act at once). When the worker falls behind it skips to the newest hop.
@@ -233,6 +233,7 @@ Switch it on in the app (or `adb shell am start-foreground-service -n org.stemfl
 
 ```bash
 adb shell am broadcast -a org.stemflow.app.CMD -p org.stemflow.app --es snap full
+adb shell "am broadcast -a org.stemflow.app.CMD -p org.stemflow.app --es mix 'mute vocals on'"  # any mixer line (src/mixer.rs)
 ```
 
 **First live run (2026-11-14, Pixel 10a, ft2, 7.8 s window, 2 s hop, GPU fp16):** Spotify → helper → separator → mix → speaker works. The model loads in 11–13 s. Steady runs take 1.55–1.75 s (the bench: 1.61 s); the first few runs after start, and runs while the UI is being used or the phone is warm (thermal status 1), took 2.2–4.2 s and trigger the skip. So a 2 s hop has too little headroom on this phone until the model is faster.

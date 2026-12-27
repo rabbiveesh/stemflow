@@ -14,6 +14,8 @@
 mod beats;
 #[path = "../../../src/bookmarks.rs"]
 mod bookmarks;
+#[path = "../../../src/control.rs"]
+mod control;
 mod deck;
 #[path = "../../bench/src/litert.rs"]
 mod litert;
@@ -21,6 +23,9 @@ mod litert;
 mod loopdeck;
 #[path = "../../../src/looper.rs"]
 mod looper;
+mod mix;
+#[path = "../../../src/mixer.rs"]
+mod mixer;
 #[path = "../../../src/model.rs"]
 mod model;
 #[path = "../../../src/models.rs"]
@@ -28,6 +33,8 @@ mod model;
 mod models;
 #[path = "../../../src/mono.rs"]
 mod mono;
+#[path = "../../../src/palette.rs"]
+mod palette;
 #[path = "../../../src/songmap.rs"]
 mod songmap;
 #[path = "../../../src/spec.rs"]
@@ -48,22 +55,8 @@ use stream::Streamer;
 
 type Engine = Streamer<Box<dyn Separator>>;
 
-/// Highest target level: 2.0 sounds twice as loud as the original (+10 dB).
-const MAX_BASS: f32 = 2.0;
-
-// loudness_to_gain and Limiter mirror src/control.rs and src/audio.rs, which can't be
-// included here (D-Bus and PulseAudio). They belong in a shared core module once the
-// repo is split into a workspace.
-
-/// Perceived loudness (0.5 = half as loud, 2 = twice as loud) to amplitude.
-fn loudness_to_gain(p: f32) -> f32 {
-    let p = p.clamp(0.0, MAX_BASS);
-    if p == 0.0 {
-        0.0
-    } else {
-        p.powf(std::f32::consts::LOG2_10 / 2.0)
-    }
-}
+// Limiter mirrors src/audio.rs, which can't be included here (PulseAudio). It belongs
+// in a shared core module once the repo is split into a workspace.
 
 /// Block peak limiter with one block of lookahead (see src/audio.rs).
 struct Limiter {
@@ -106,20 +99,16 @@ struct Mixer {
 impl Mixer {
     /// `bass`/`band` and each of `extras` hold `block` frames to play followed by the
     /// frames after them (the limiter's lookahead); an extra may be empty (the model has
-    /// fewer). `levels`: target, band, then each extra's perceived loudness. Returns the
-    /// `block` frames to play.
+    /// fewer). `target`: the gains to go to, for the target, the band, then each extra.
+    /// Returns the `block` frames to play.
     fn mix(
         &mut self,
         bass: &[f32],
         band: &[f32],
         extras: &[Vec<f32>],
         block: usize,
-        levels: &[f32],
+        target: [f32; 2 + MAX_EXTRAS],
     ) -> Vec<f32> {
-        let mut target = [0f32; 2 + MAX_EXTRAS];
-        for (t, l) in target.iter_mut().zip(levels) {
-            *t = loudness_to_gain(*l);
-        }
         let at = |j: usize, k: usize| match j {
             0 => bass[k],
             1 => band[k],
@@ -378,9 +367,9 @@ pub extern "system" fn Java_org_stemflow_app_Native_mixerNew(_: JNIEnv, _: JClas
     })) as jlong
 }
 
-/// Mix `block` frames starting at frame `pos` of the stem buffers into `out`, at the
-/// given perceived loudness levels (bass 0..2, band 0..1). `ahead` more frames after
-/// the block must be present; the limiter looks at them.
+/// Mix `block` frames starting at frame `pos` of the stem buffers into `out`, as the
+/// mixer is set (mix.rs), or for `plain` just the band (audio that isn't separated).
+/// `ahead` more frames after the block must be present; the limiter looks at them.
 #[no_mangle]
 pub extern "system" fn Java_org_stemflow_app_Native_mixerMix<'l>(
     mut env: JNIEnv<'l>,
@@ -393,9 +382,7 @@ pub extern "system" fn Java_org_stemflow_app_Native_mixerMix<'l>(
     pos: jint,
     block: jint,
     ahead: jint,
-    bass_level: jfloat,
-    band_level: jfloat,
-    extra_levels: JFloatArray<'l>,
+    plain: jni::sys::jboolean,
     out: JFloatArray<'l>,
 ) {
     let r = (|| -> Result<()> {
@@ -414,11 +401,14 @@ pub extern "system" fn Java_org_stemflow_app_Native_mixerMix<'l>(
             stride,
             extra_count.max(0) as usize,
         )?;
-        let mut levels = vec![bass_level, band_level];
-        let mut el = vec![0f32; env.get_array_length(&extra_levels)? as usize];
-        env.get_float_array_region(&extra_levels, 0, &mut el)?;
-        levels.extend(el.iter().take(ex.len()));
-        let o = m.mix(&b, &r, &ex, block, &levels);
+        let g = if plain != 0 {
+            control::Gains::PLAIN
+        } else {
+            mix::control().all_gains()
+        };
+        let mut gains = [g.target, g.band, 0.0, 0.0, 0.0];
+        gains[2..].copy_from_slice(&g.extras);
+        let o = m.mix(&b, &r, &ex, block, gains);
         env.set_float_array_region(&out, 0, &o)?;
         Ok(())
     })();
