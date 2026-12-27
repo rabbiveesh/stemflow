@@ -418,6 +418,14 @@ impl Core {
     }
 
     fn play_source(&mut self) {
+        if self.paused || !self.player_playing() {
+            // The pause is a hole in the buffer, even one so short that the player was
+            // never seen paused: a loop made later would play it (random sessions,
+            // 2026-12-27). A moment past now, for the player to get going.
+            let now = self.input_now().max(self.looper.total() as i64);
+            let from = (self.looper.sound_end() as i64).min(now);
+            self.looper.mark_gap(from, now + SRATE / 4);
+        }
         self.paused = false;
         self.expect(Expected::State, OURS_MS);
         self.source.play();
@@ -483,6 +491,12 @@ impl Core {
             // it played up to where its sound stopped: one stretch to there
             self.songs.extend_to(self.looper.sound_end() as i64);
             self.songs.cut("paused", None);
+        }
+        if let Some(n) = n.as_ref().filter(|n| !n.playing && f >= 0) {
+            // (unless we just sent it somewhere: it may not say so yet)
+            if !self.expected(Expected::Jump) {
+                self.songs.paused_at(f, n.ms);
+            }
         }
         if ext.is_none() && !self.expected(Expected::State) {
             if playing && self.paused {
