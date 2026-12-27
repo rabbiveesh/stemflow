@@ -477,6 +477,7 @@ final class LoopSection: NSObject {
         "now": .title, "info": .top, "strip": .top, "hint": .hint, "beat": .bars, "actions": .bars,
         "view": .line(0), "grab": .line(1), "transport": .line(1), "units": .line(2), "edit": .line(2),
         "speed": .line(3), "pitch": .line(4), "chips": .line(5), "bookmarks": .side,
+        "sync": .side, "pair": .side, "unpair": .side,
         "stems_only": .setup, "mono": .setup,
     ]
 

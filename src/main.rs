@@ -19,6 +19,7 @@ mod source;
 mod spec;
 mod stream;
 mod stretch;
+mod sync;
 
 use anyhow::{bail, Context, Result};
 use clap::{Args, Parser, Subcommand};
@@ -465,6 +466,10 @@ fn main() -> Result<()> {
                             Box::new(move || c.touch()),
                         );
                         let _ = ctl.deck.set(d.clone());
+                        // the saved loops, on the person's other devices too
+                        let c = ctl.clone();
+                        sync::start(&sync::host_name(), Box::new(move || c.touch()));
+                        sync::set_active(true);
                         // the player's song position, for the song map (osascript is
                         // slower to ask than D-Bus)
                         d.watch(std::time::Duration::from_millis(

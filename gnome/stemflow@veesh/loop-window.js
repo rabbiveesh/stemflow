@@ -34,7 +34,8 @@ const ControlProxy = Gio.DBusProxy.makeProxyWrapper(IFACE);
  * null: a setting, in the menu's gear (panel.rs SETUP_ROWS). */
 const PLACES = {
     now: 'title', strip: 'title', info: 'top', hint: 'hint', beat: 'bars', actions: 'bars',
-    view: 0, transport: 1, grab: 1, edit: 2, units: 2, speed: 3, pitch: 4, chips: 5, bookmarks: 'side', stems_only: null, mono: null,
+    view: 0, transport: 1, grab: 1, edit: 2, units: 2, speed: 3, pitch: 4, chips: 5, bookmarks: 'side',
+    sync: 'side', pair: 'side', unpair: 'side', stems_only: null, mono: null,
 };
 
 const CSS = `
@@ -611,7 +612,11 @@ class LoopWindow {
             if (place === 'side') {
                 for (const m of ['margin_top', 'margin_bottom', 'margin_start', 'margin_end'])
                     actor[m] = 12;
-                actor.vexpand = widgets[0].actor.hexpand = true;
+                // the list takes the height; what's under it sits close
+                if (r.id !== 'bookmarks')
+                    actor.margin_top = 0;
+                actor.vexpand = r.id === 'bookmarks';
+                widgets[0].actor.hexpand = true;
             }
             return { actor, widgets };
         });
@@ -630,7 +635,11 @@ app.connect('activate', () => {
     if (!loop) {
         Gtk.Settings.get_default().gtk_application_prefer_dark_theme = true;
         const css = new Gtk.CssProvider();
-        css.load_from_data(ByteArray.fromString(CSS));
+        // (load_from_data wants the length too in some versions of GTK)
+        if (css.load_from_string)
+            css.load_from_string(CSS);
+        else
+            css.load_from_data(ByteArray.fromString(CSS));
         Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION);
         loop = new LoopWindow(app);
     }

@@ -16,6 +16,7 @@
 use super::command::Unit;
 use super::State;
 use crate::bookmarks::Bookmark;
+use crate::sync;
 use serde::Serialize;
 
 #[derive(Serialize, Debug, Clone, PartialEq)]
@@ -210,8 +211,8 @@ const FEELS: [(f32, &str); 3] = [(1.0, "As heard"), (0.5, "½×"), (2.0, "2×")]
 pub const SETUP_ROWS: [&str; 2] = ["stems_only", "mono"];
 
 /// The panel for state `l`, with the beat options `meter` and `feel` and the saved
-/// loops `marks`.
-pub fn build(l: &State, meter: u32, feel: f32, marks: &[Bookmark]) -> Panel {
+/// loops `marks`, shared with other devices as `sync` says.
+pub fn build(l: &State, meter: u32, feel: f32, marks: &[Bookmark], sync: &sync::View) -> Panel {
     let playing = l.playing;
     let m = l.meter.max(1);
     let beats = l.beats;
@@ -274,6 +275,46 @@ pub fn build(l: &State, meter: u32, feel: f32, marks: &[Bookmark]) -> Panel {
         ],
     );
     row("bookmarks", false, vec![bookmarks(marks)]);
+    // The same loops on the person's other devices (src/sync.rs): how that stands,
+    // and pairing one, by a code that one shows and the other is given.
+    let pairing = sync.code.is_some();
+    row(
+        "sync",
+        false,
+        vec![text(
+            sync.text.clone(),
+            if pairing { Style::Normal } else { Style::Small },
+        )],
+    );
+    row(
+        "pair",
+        false,
+        vec![
+            button(
+                if pairing { "Hide code" } else { "Show code" },
+                "loop pair",
+                true,
+            ),
+            Item::Button {
+                label: s("Enter code…"),
+                send: one("loop join {name}"),
+                enabled: !pairing,
+                on: None,
+                ask: Some(Ask {
+                    title: s("Pair with another device"),
+                    text: s("Press Show code on it, on the same Wi-Fi, and enter the code here."),
+                    value: String::new(),
+                    ok: s("Pair"),
+                }),
+                accent: false,
+            },
+        ],
+    );
+    row(
+        "unpair",
+        !sync.paired || pairing,
+        vec![button("Unpair", "loop unpair", true)],
+    );
 
     let info = if playing {
         let (whole, extra) = (beats / m, beats % m);
@@ -760,6 +801,23 @@ pub mod demo {
         ]
     }
 
+    /// Paired, and showing a code for one more device.
+    pub fn pairing() -> sync::View {
+        sync::View {
+            text: s("Enter 482 913 on the other device"),
+            code: Some(s("482 913")),
+            paired: true,
+        }
+    }
+
+    pub fn synced() -> sync::View {
+        sync::View {
+            text: s("Synced with Pixel 8 just now"),
+            code: None,
+            paired: true,
+        }
+    }
+
     pub fn marks() -> Vec<Bookmark> {
         let song = |t: &str| Song {
             id: format!("spotify:track:{t}"),
@@ -791,7 +849,7 @@ pub mod demo {
 
 #[cfg(test)]
 mod tests {
-    use super::demo::{marks, states};
+    use super::demo::{marks, pairing, states};
     use super::*;
     use crate::loopdeck::command::{Command, Verb};
     use std::collections::HashSet;
@@ -801,7 +859,8 @@ mod tests {
         let mut out = Vec::new();
         for st in states() {
             for marks in [Vec::new(), marks()] {
-                out.push(build(&st, 4, 1.0, &marks));
+                out.push(build(&st, 4, 1.0, &marks, &sync::View::default()));
+                out.push(build(&st, 4, 1.0, &marks, &pairing()));
             }
         }
         out
@@ -849,7 +908,7 @@ mod tests {
     #[test]
     fn steps_follow_the_unit() {
         let st = &states()[5]; // looping 4 bars of 4, by the bar
-        let p = build(st, 4, 1.0, &[]);
+        let p = build(st, 4, 1.0, &[], &sync::View::default());
         let edit = p.rows.iter().find(|r| r.id == "edit").unwrap();
         let Item::Nudge { forward, back, .. } = &edit.items[2] else {
             panic!()
@@ -859,7 +918,7 @@ mod tests {
             ("loop move 0 4", "loop move 0 -4")
         );
         let st = &states()[6]; // by the phrase, 18 beats
-        let p = build(st, 4, 1.0, &[]);
+        let p = build(st, 4, 1.0, &[], &sync::View::default());
         let edit = p.rows.iter().find(|r| r.id == "edit").unwrap();
         let Item::Nudge { forward, .. } = &edit.items[1] else {
             panic!()

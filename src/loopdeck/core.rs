@@ -83,12 +83,18 @@ pub enum Job {
         meter: usize,
         bpm: f32,
         feel: f32,
+        /// Another device's loop: first find how far off its beats are here, and leave
+        /// that (ms) in this.
+        align: Option<Aligned>,
     },
     /// Find the beats around the loop again, keeping it where it is.
     Refresh,
     /// Read the bars again with this meter and feel.
     Redecode { meter: usize, feel: f32 },
 }
+
+/// How much later the song runs here than on the device a loop came from, in ms.
+pub type Aligned = Arc<std::sync::Mutex<Option<i64>>>;
 
 impl Job {
     pub fn run(self, l: &Looper) -> Result<bool> {
@@ -122,7 +128,21 @@ impl Job {
                 meter,
                 bpm,
                 feel,
-            } => l.lay(frames, a, b, one, meter, bpm, feel).map(|_| true),
+                align,
+            } => {
+                let mut frames = frames;
+                if let Some(out) = align {
+                    match l.offset_of(&frames) {
+                        Ok(Some(d)) => {
+                            frames.iter_mut().for_each(|f| *f += d);
+                            *out.lock().unwrap() = Some((d * 1000.0 / RATE).round() as i64);
+                        }
+                        Ok(None) => eprintln!("loop: its beats don't fit what's heard here"),
+                        Err(e) => eprintln!("loop: couldn't check its beats: {e:#}"),
+                    }
+                }
+                l.lay(frames, a, b, one, meter, bpm, feel).map(|_| true)
+            }
             Job::Refresh => l.refresh(),
             Job::Redecode { meter, feel } => {
                 l.redecode(meter, feel);
@@ -287,6 +307,10 @@ pub struct Core {
     next_id: u64,
     jobs: Vec<(u64, Job)>,
     changed: bool,
+    /// This device, to tell others' loops by.
+    me: String,
+    /// Where the job laying another device's loop leaves how far off it is here.
+    aligned: Aligned,
 }
 
 fn msg(e: anyhow::Error) -> String {
@@ -316,6 +340,8 @@ impl Core {
             next_id: 1,
             jobs: Vec::new(),
             changed: false,
+            me: bookmarks::device_id(),
+            aligned: Aligned::default(),
         }
     }
 
@@ -1093,6 +1119,8 @@ impl Core {
     }
 
     fn lay_recall(&mut self, b: Box<Bookmark>, a: Anchor) -> Mode {
+        self.aligned = Aligned::default();
+        let align = b.foreign(&self.me) && b.here.is_none();
         let id = if b.has_grid() {
             self.job(Job::Lay {
                 frames: b
@@ -1106,6 +1134,7 @@ impl Core {
                 meter: b.meter,
                 bpm: b.bpm,
                 feel: b.feel,
+                align: align.then(|| self.aligned.clone()),
             })
         } else {
             self.say("Finding the bars…");
@@ -1139,8 +1168,13 @@ impl Core {
             self.looper.stop();
             return Mode::Live;
         }
-        // keep the beats now, so next time there's nothing to find
-        if !b.has_grid() {
+        if let Some(ms) = self.aligned.lock().unwrap().take() {
+            eprintln!("loop: {} is {ms:+} ms off here", b.name);
+            let _ = bookmarks::set_here(b.created, ms);
+        }
+        // keep the beats now, so next time there's nothing to find (not in another
+        // device's loop: these are in this one's time)
+        if !b.has_grid() && !b.foreign(&self.me) {
             if let Some(g) = self.grid() {
                 let _ = bookmarks::replace(&b.as_ref().clone().with_grid(g));
             }
@@ -1239,6 +1273,12 @@ impl Core {
             Command::StemsOnly(v) => {
                 self.io.stems_only.store(v, Ordering::Relaxed);
                 super::save_stems_only(v);
+            }
+            // (what runs the deck does these before they get here)
+            Command::Pair | Command::Join(_) | Command::Unpair => {
+                if let Some(Err(e)) = crate::sync::command(&c) {
+                    self.say(msg(e));
+                }
             }
             Command::MonoIn(v) => crate::mono::set_input(v),
             Command::MonoOut(v) => crate::mono::set_output(v),
@@ -1350,6 +1390,7 @@ impl Core {
         let Some(b) = bookmarks::all().into_iter().find(|b| b.created == created) else {
             return self.say("No such bookmark");
         };
+        let b = b.local();
         self.say(format!(
             "Going to {} at {}…",
             b.song.title,
@@ -1366,8 +1407,13 @@ impl Core {
         } else {
             (b.start_ms, b.end_ms)
         };
-        let seek_to =
-            (first.min(b.start_ms).min(b.bar1_ms) - if own { 4_000 } else { 12_000 }).max(0);
+        // (with another device's, more: its beats are looked for once)
+        let run_up = match own {
+            true if b.foreign(&self.me) && b.here.is_none() => 8_000,
+            true => 4_000,
+            false => 12_000,
+        };
+        let seek_to = (first.min(b.start_ms).min(b.bar1_ms) - run_up).max(0);
         let hi = last + if own { 500 } else { 1500 };
         if !self.on_song(&b.song) && b.song.id.is_empty() {
             return self.say(format!(

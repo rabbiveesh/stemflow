@@ -24,7 +24,7 @@
 //! loop bookmarks             -> the saved loops, not the state (also loop save <name>,
 //!                            recall|delete <created>, rename <created> <name>, repair,
 //!                            playpause, stems_only on|off, mono_in on|off,
-//!                            mono_out on|off)
+//!                            mono_out on|off, pair, join <code>, unpair)
 //! quit                       stop stemflow (as Ctrl-C would), after replying
 //! ```
 //!

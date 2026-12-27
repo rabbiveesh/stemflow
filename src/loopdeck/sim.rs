@@ -905,6 +905,53 @@ mod tests {
         );
         let _ = crate::bookmarks::remove(b.created);
     }
+
+    /// A loop made on another device, whose song times run a little off ours: the
+    /// first time, its beats are found here and the loop lands on them; after that
+    /// how far off it is is known.
+    #[test]
+    fn a_loop_from_another_device_lands_on_the_beat() {
+        crate::bookmarks::use_test_state_dir();
+        let me = crate::bookmarks::device_id();
+        for (n, off) in [(0, 180), (1, -140), (2, 0)] {
+            let created = 1_500_000_000_000 + n;
+            // beats every 500 ms here; there, `off` ms sooner
+            let beats: Vec<f64> = (40..=72).map(|k| (k * 500 - off) as f64).collect();
+            let theirs = serde_json::json!({
+                "v": 2, "name": "From the phone", "mediaId": "sim:track:0", "title": "Song 0",
+                "artist": "Sim", "startMs": 24_000 - off, "endMs": 32_000 - off,
+                "bar1Ms": 24_000 - off, "meter": 4, "bars": 4, "created": created,
+                "origin": "a phone", "beats": beats, "a": 8, "b": 24, "one": 8, "bpm": 120.0,
+            });
+            crate::bookmarks::merge(vec![theirs], &[], &me).unwrap();
+            let kept = || {
+                crate::bookmarks::all()
+                    .into_iter()
+                    .find(|b| b.created == created)
+                    .unwrap()
+            };
+            let mut s = two_songs();
+            s.p.lock().unwrap().skip();
+            s.play();
+            s.run(5_000);
+            for _ in 0..2 {
+                s.cmd(&format!("recall {created}"));
+                s.run(45_000);
+                let st = s.core.state();
+                assert!(st.playing && st.status.is_empty(), "{st:?}");
+                assert!(
+                    (st.loop_from - 24_000).abs() < 30 && (st.loop_to - 32_000).abs() < 30,
+                    "{off}: {st:?}"
+                );
+                let here = kept().here.expect("known now");
+                assert!((here - off).abs() < 30, "{off}: {here}");
+                s.cmd("live");
+                s.run(2_000);
+            }
+            assert_eq!(kept().start_ms, 24_000 - off, "as it was made");
+            crate::bookmarks::remove(created).unwrap();
+        }
+    }
 }
 
 /// Random sessions: what a person might do, in any order, with the rules checked

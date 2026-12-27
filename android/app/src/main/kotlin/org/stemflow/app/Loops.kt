@@ -82,11 +82,22 @@ object Loops {
                 CaptureService.recallWhenOn(created)
                 return null
             }
-            "rename", "delete", "mono_in", "mono_out" -> return Native.idleCommand(dir(c), line)
+            "rename", "delete", "mono_in", "mono_out", "pair", "join", "unpair" -> return Native.idleCommand(dir(c), line)
             else -> return if (CaptureService.running) "Looping isn't ready yet" else "Switch stemflow on first"
         }
         Control.saveBeats(c)
         return null
+    }
+
+    @Volatile private var visible = false
+
+    /** Sync the saved loops with the person's other devices (src/sync.rs) while the
+     *  app is on screen or stemflow is on; `visible` when that changed. */
+    fun sync(c: Context, visible: Boolean = this.visible) {
+        this.visible = visible
+        val name = android.provider.Settings.Global.getString(c.contentResolver, "device_name")
+        Native.syncActive(dir(c), name?.takeIf { it.isNotBlank() } ?: android.os.Build.MODEL,
+            visible || CaptureService.running)
     }
 
     /** `m:ss` */

@@ -242,7 +242,7 @@ class MainActivity : Activity() {
     private fun placeRow(id: String): LinearLayout = when (id) {
         "now" -> nowBox
         "strip" -> stripBox
-        "bookmarks" -> bookmarksBox
+        "bookmarks", "sync", "pair", "unpair" -> bookmarksBox
         "stems_only", "mono" -> stemsLoopBox
         else -> loopsBox
     }
@@ -406,8 +406,8 @@ class MainActivity : Activity() {
         }
     }
 
-    override fun onResume() { super.onResume(); Mix.load(this); loadSources(); ui.post(tick); ui.post(loopTick) }
-    override fun onPause() { super.onPause(); ui.removeCallbacks(tick); ui.removeCallbacks(loopTick) }
+    override fun onResume() { super.onResume(); Mix.load(this); loadSources(); ui.post(tick); ui.post(loopTick); Loops.sync(this, visible = true) }
+    override fun onPause() { super.onPause(); ui.removeCallbacks(tick); ui.removeCallbacks(loopTick); Loops.sync(this, visible = false) }
 
     private var sourceLabels = listOf<String>()
 

@@ -282,6 +282,50 @@ struct State {
     frac: f64,
 }
 
+/// The shift (frames) that puts `beats` where the network heard beats most surely: at
+/// most 0.35 s, or a bit under half a beat, past which it would be the beat beside.
+fn beat_offset(an: &Analysis, beats: &[f64]) -> Option<f64> {
+    let rate = RATE as f64;
+    let mut gaps: Vec<f64> = beats.windows(2).map(|w| w[1] - w[0]).collect();
+    gaps.sort_by(f64::total_cmp);
+    let gap = *gaps.get(gaps.len() / 2)?;
+    // how sure the network is of a beat at stem frame `f`
+    let at = |f: f64| {
+        let x = (f - an.origin) / rate * beats::FPS as f64;
+        let (i, w) = (x.floor(), x - x.floor());
+        let p = |i: f64| {
+            let l = if i >= 0.0 {
+                an.beat.get(i as usize)
+            } else {
+                None
+            };
+            l.map(|&l| 1.0 / (1.0 + (-l as f64).exp()))
+        };
+        Some(p(i)? * (1.0 - w) + p(i + 1.0)? * w)
+    };
+    let score = |d: f64| {
+        let v: Vec<f64> = beats.iter().filter_map(|&b| at(b + d)).collect();
+        if v.len() >= 4 && 2 * v.len() > beats.len() {
+            v.iter().sum::<f64>() / v.len() as f64
+        } else {
+            0.0
+        }
+    };
+    let step = 0.005 * rate;
+    let most = ((0.35 * rate).min(0.45 * gap) / step) as i64;
+    let s: Vec<(f64, f64)> = (-most..=most)
+        .map(|k| (k as f64 * step, score(k as f64 * step)))
+        .collect();
+    let best = s.iter().copied().max_by(|a, b| a.1.total_cmp(&b.1))?;
+    if best.1 < 0.3 {
+        return None;
+    }
+    // the middle of the peak, finer than the network's 20 ms
+    let near = s.iter().filter(|x| (x.0 - best.0).abs() <= 0.04 * rate);
+    let (sum, w) = near.fold((0.0, 0.0), |(a, w), x| (a + x.0 * x.1, w + x.1));
+    Some(sum / w)
+}
+
 impl State {
     /// The loop's own tempo: the grid's is the whole analysed minute's, which can
     /// hold the song before (at another tempo).
@@ -650,6 +694,15 @@ impl Looper {
         st.tail = None;
         st.resync();
         Ok(())
+    }
+
+    /// How much later (frames) the beats are heard here than `beats` says: those of a
+    /// loop saved on another device, whose player and capture run a little early or
+    /// late against ours. Runs the beat network. None if they don't fit what's heard.
+    pub fn offset_of(&self, beats: &[f64]) -> Result<Option<f64>> {
+        let clip = self.snapshot();
+        let an = self.analyse(&clip)?;
+        Ok(beat_offset(&an, beats))
     }
 
     /// Take a fresh copy of the buffer and its beats, keeping the loop where it is

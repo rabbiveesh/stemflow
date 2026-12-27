@@ -43,6 +43,8 @@ mod spec;
 mod stream;
 #[path = "../../../src/stretch.rs"]
 mod stretch;
+#[path = "../../../src/sync.rs"]
+mod sync;
 
 use anyhow::{ensure, Result};
 use jni::objects::{JClass, JDoubleArray, JFloatArray, JString};

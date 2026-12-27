@@ -10,6 +10,7 @@ use crate::bookmarks;
 use crate::loopdeck::{panel, Command, Deck, Now, Source};
 use crate::looper::Looper;
 use crate::songmap::Song;
+use crate::sync;
 use jni::objects::{GlobalRef, JClass, JObject, JString, JValue};
 use jni::sys::{jboolean, jfloat, jint, jlong, jstring};
 use jni::{JNIEnv, JavaVM};
@@ -250,7 +251,11 @@ pub extern "system" fn Java_org_stemflow_app_Native_deckCommand<'l>(
         let line = line.trim();
         let line = line.strip_prefix("loop ").unwrap_or(line);
         let h = handle(h);
-        match line.parse::<Command>()? {
+        let c = line.parse::<Command>()?;
+        if let Some(r) = sync::command(&c) {
+            return r;
+        }
+        match c {
             Command::Meter(m) => {
                 h.meter.store(m, Ordering::Relaxed);
                 h.deck.redecode(h.settings());
@@ -296,7 +301,7 @@ pub extern "system" fn Java_org_stemflow_app_Native_deckPanel<'l>(
 ) -> jstring {
     let h = handle(h);
     let s = h.settings();
-    let p = panel::build(&h.deck.state(), s.meter as u32, s.feel, &bookmarks::all());
+    let p = panel::build(&h.deck.state(), s.meter as u32, s.feel, &bookmarks::all(), &sync::view());
     jstr(&mut env, &p.json())
 }
 
@@ -331,7 +336,7 @@ pub extern "system" fn Java_org_stemflow_app_Native_panelIdle<'l>(
         loop_to: -1,
         ..Default::default()
     };
-    let p = panel::build(&st, meter.clamp(0, 12) as u32, feel, &bookmarks::all());
+    let p = panel::build(&st, meter.clamp(0, 12) as u32, feel, &bookmarks::all(), &sync::view());
     jstr(&mut env, &p.json())
 }
 
@@ -364,13 +369,32 @@ pub extern "system" fn Java_org_stemflow_app_Native_idleCommand<'l>(
                 crate::mono::set_output(v);
                 Ok(())
             }
-            c => anyhow::bail!("`{c}` needs stemflow on"),
+            c => sync::command(&c)
+                .unwrap_or_else(|| Err(anyhow::anyhow!("`{c}` needs stemflow on"))),
         }
     })();
     match r {
         Ok(()) => std::ptr::null_mut(),
         Err(e) => jstr(&mut env, &format!("{e:#}")),
     }
+}
+
+/// Sync the saved loops in `dir` with the person's other devices, as `name` to them,
+/// while `active` (the app is on screen, or stemflow is on).
+#[no_mangle]
+pub extern "system" fn Java_org_stemflow_app_Native_syncActive<'l>(
+    mut env: JNIEnv<'l>,
+    _: JClass<'l>,
+    dir: JString<'l>,
+    name: JString<'l>,
+    active: jboolean,
+) {
+    let mut s = |j: &JString| env.get_string(j).map(String::from).unwrap_or_default();
+    let (dir, name) = (s(&dir), s(&name));
+    bookmarks::set_state_dir(dir.into());
+    stderr_to_logcat();
+    sync::start(&name, Box::new(|| {})); // (the screens ask as they draw)
+    sync::set_active(active != 0);
 }
 
 /// The worker: buffer frame `frame` is what the player is at now.

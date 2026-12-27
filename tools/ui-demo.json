@@ -62,6 +62,67 @@
         },
         {
           "hidden": false,
+          "id": "sync",
+          "items": [
+            {
+              "kind": "text",
+              "style": "normal",
+              "text": "Enter 482 913 on the other device"
+            }
+          ]
+        },
+        {
+          "hidden": false,
+          "id": "pair",
+          "items": [
+            {
+              "accent": false,
+              "ask": null,
+              "enabled": true,
+              "kind": "button",
+              "label": "Hide code",
+              "on": null,
+              "send": [
+                "loop pair"
+              ]
+            },
+            {
+              "accent": false,
+              "ask": {
+                "ok": "Pair",
+                "text": "Press Show code on it, on the same Wi-Fi, and enter the code here.",
+                "title": "Pair with another device",
+                "value": ""
+              },
+              "enabled": false,
+              "kind": "button",
+              "label": "Enter code…",
+              "on": null,
+              "send": [
+                "loop join {name}"
+              ]
+            }
+          ]
+        },
+        {
+          "hidden": true,
+          "id": "unpair",
+          "items": [
+            {
+              "accent": false,
+              "ask": null,
+              "enabled": true,
+              "kind": "button",
+              "label": "Unpair",
+              "on": null,
+              "send": [
+                "loop unpair"
+              ]
+            }
+          ]
+        },
+        {
+          "hidden": false,
           "id": "info",
           "items": [
             {
@@ -990,6 +1051,67 @@
               "no_match": "Nothing matches",
               "search_hint": "Search songs and loops",
               "title": "Bookmarks (3)"
+            }
+          ]
+        },
+        {
+          "hidden": false,
+          "id": "sync",
+          "items": [
+            {
+              "kind": "text",
+              "style": "small",
+              "text": "Synced with Pixel 8 just now"
+            }
+          ]
+        },
+        {
+          "hidden": false,
+          "id": "pair",
+          "items": [
+            {
+              "accent": false,
+              "ask": null,
+              "enabled": true,
+              "kind": "button",
+              "label": "Show code",
+              "on": null,
+              "send": [
+                "loop pair"
+              ]
+            },
+            {
+              "accent": false,
+              "ask": {
+                "ok": "Pair",
+                "text": "Press Show code on it, on the same Wi-Fi, and enter the code here.",
+                "title": "Pair with another device",
+                "value": ""
+              },
+              "enabled": true,
+              "kind": "button",
+              "label": "Enter code…",
+              "on": null,
+              "send": [
+                "loop join {name}"
+              ]
+            }
+          ]
+        },
+        {
+          "hidden": false,
+          "id": "unpair",
+          "items": [
+            {
+              "accent": false,
+              "ask": null,
+              "enabled": true,
+              "kind": "button",
+              "label": "Unpair",
+              "on": null,
+              "send": [
+                "loop unpair"
+              ]
             }
           ]
         },

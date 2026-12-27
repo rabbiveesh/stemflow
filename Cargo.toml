@@ -16,9 +16,15 @@ hound = "3"
 # releases by tools/fetch-ort.sh); ort's own CDN download is not used.
 ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic"] }
 realfft = "3"
-serde_json = "1"
+# (float_roundtrip: a loop synced back and forth keeps its times to the last bit)
+serde_json = { version = "1", features = ["float_roundtrip"] }
 strum = { version = "0.26", features = ["derive"] }
 serde = { version = "1.0.229", features = ["derive"] }
+
+# Loops shared between devices (src/sync.rs): pairing by a short code, a private channel.
+spake2 = "0.4"
+snow = "0.10"
+getrandom = "0.4"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 zbus = "5"
