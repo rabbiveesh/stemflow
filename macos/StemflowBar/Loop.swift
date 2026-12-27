@@ -193,6 +193,8 @@ func makeWidget(_ kind: PanelKind, _ sec: LoopSection) -> Widget {
     case .slider: return SliderWidget(sec)
     case .loopView: return LoopViewWidget(sec)
     case .share: return ShareWidget(sec)
+    case .qr: return QrWidget()
+    case .scan: return Widget() // (the phone's: its row is hidden here)
     case .bookmarks: return BookmarksWidget(sec)
     }
 }
@@ -254,6 +256,39 @@ final class ShareWidget: Widget {
         if copied { k["label"] = "Copied" }
         b.show(k)
     }
+}
+
+/// A QR code, dark on white, for the phone to scan.
+final class QrWidget: Widget {
+    final class Code: NSView {
+        var rows: [String] = [] { didSet { if rows != oldValue { needsDisplay = true } } }
+        override var isFlipped: Bool { true }
+        override var intrinsicContentSize: NSSize { NSSize(width: NSView.noIntrinsicMetric, height: 145) }
+        override func draw(_ dirty: NSRect) {
+            guard !rows.isEmpty else { return }
+            // whole points a square, or a scanner sees seams
+            let n = CGFloat(rows.count)
+            let px = max(1, (min(bounds.width, bounds.height) / n).rounded(.down))
+            let x0 = ((bounds.width - n * px) / 2).rounded(.down), y0 = ((bounds.height - n * px) / 2).rounded(.down)
+            NSColor.white.setFill()
+            NSRect(x: x0, y: y0, width: n * px, height: n * px).fill()
+            NSColor.black.setFill()
+            for (y, r) in rows.enumerated() {
+                for (x, c) in r.enumerated() where c == "1" {
+                    NSRect(x: x0 + CGFloat(x) * px, y: y0 + CGFloat(y) * px, width: px, height: px).fill()
+                }
+            }
+        }
+    }
+    let code = Code()
+    override init() {
+        super.init()
+        code.setContentHuggingPriority(.required, for: .vertical)
+        code.setContentCompressionResistancePriority(.required, for: .vertical)
+        code.setAccessibilityLabel("A code to scan with stemflow on the phone")
+    }
+    override var view: NSView { code }
+    override func update(_ j: [String: Any]) { code.rows = j["rows"] as? [String] ?? [] }
 }
 
 /// A checkbox.
@@ -516,7 +551,7 @@ final class LoopSection: NSObject {
         "now": .title, "info": .top, "strip": .top, "hint": .hint, "beat": .bars, "actions": .bars,
         "view": .line(0), "grab": .line(1), "transport": .line(1), "units": .line(2), "edit": .line(2),
         "speed": .line(3), "pitch": .line(4), "chips": .line(5), "bookmarks": .side,
-        "share": .side, "sync": .side, "pair": .side, "unpair": .side,
+        "share": .side, "sync": .side, "qr": .side, "scan": .side, "pair": .side, "unpair": .side,
         "stems_only": .setup, "mono": .setup,
     ]
 

@@ -32,6 +32,7 @@ snow = "0.10"
 getrandom = "0.4"
 base64 = "0.23"
 miniz_oxide = "0.9"
+qrcodegen = "1.8"
 
 [build-dependencies]
 cc = "1"

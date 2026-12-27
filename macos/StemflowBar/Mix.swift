@@ -495,7 +495,7 @@ func settingItems(_ j: [String: Any], send: @escaping (String) -> Void) -> [NSMe
         }
         i.submenu = sub
         return [i]
-    case .nudge, .slider, .loopView, .share, .bookmarks:
+    case .nudge, .slider, .loopView, .share, .qr, .scan, .bookmarks:
         return []
     }
 }

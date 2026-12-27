@@ -164,8 +164,8 @@ you play), or Android's Loops tab:
     the Android app's format), and **Bookmarks** lists them by song, with search:
     pick one to go back there (the player seeks a few seconds before it and the loop
     comes back with its bars), or rename or delete it.
-  - **Show code** on one device and **Enter code…** on the other pair them, once; after
-    that the saved loops are the same on both whenever stemflow is open on the same
+  - **Show code** on one device and **Enter code…** on the other pair them, once (the
+    phone can scan it instead: **Scan a computer's code**); after that the saved loops are the same on both whenever stemflow is open on the same
     Wi-Fi: saved, renamed and deleted loops all follow. See [Loops on your other
     devices](#loops-on-your-other-devices).
   - The copy button by a loop (on the phone, hold it and pick **Share**) gives a message with a code in it, to text to

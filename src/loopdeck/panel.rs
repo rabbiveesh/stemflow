@@ -146,6 +146,17 @@ pub enum Item {
         send: String,
         enabled: bool,
     },
+    /// A QR code to show, dark on white: its rows, a `1` for each dark square, with the
+    /// white border. No rows: nothing to show.
+    Qr {
+        rows: Vec<String>,
+    },
+    /// Scans a QR code with the camera and sends `send` with what it says for `{name}`.
+    /// Only the phone's panel shows one.
+    Scan {
+        label: String,
+        send: Send,
+    },
     /// The saved loops by recording, with a search field.
     Bookmarks {
         title: String,
@@ -320,6 +331,22 @@ pub fn build(l: &State, meter: u32, feel: f32, marks: &[Bookmark], sync: &sync::
             sync.text.clone(),
             if pairing { Style::Normal } else { Style::Small },
         )],
+    );
+    row(
+        "qr",
+        !pairing,
+        vec![Item::Qr {
+            rows: sync.code.as_deref().map(sync::qr).unwrap_or_default(),
+        }],
+    );
+    // (also once paired: the next computer's)
+    row(
+        "scan",
+        pairing || !cfg!(target_os = "android"),
+        vec![Item::Scan {
+            label: s("Scan a computer's code"),
+            send: one("loop join {name}"),
+        }],
     );
     row(
         "pair",
@@ -672,10 +699,10 @@ impl Panel {
             for i in &r.items {
                 match i {
                     // (a share is a question, not a command)
-                    Item::Text { .. } | Item::Share { .. } => {}
-                    Item::Button { send, .. } | Item::Switch { send, .. } => {
-                        out.extend(send.iter().map(|l| fill(l)))
-                    }
+                    Item::Text { .. } | Item::Share { .. } | Item::Qr { .. } => {}
+                    Item::Button { send, .. }
+                    | Item::Switch { send, .. }
+                    | Item::Scan { send, .. } => out.extend(send.iter().map(|l| fill(l))),
                     Item::Choice { options, .. } => {
                         for o in options {
                             out.extend(o.send.iter().map(|l| fill(l)));
@@ -845,7 +872,7 @@ pub mod demo {
     /// Paired, and showing a code for one more device.
     pub fn pairing() -> sync::View {
         sync::View {
-            text: s("Enter 482 913 on the other device"),
+            text: s("Scan this or enter 482 913"),
             code: Some(s("482 913")),
             paired: true,
         }
@@ -890,7 +917,7 @@ pub mod demo {
 
 #[cfg(test)]
 mod tests {
-    use super::demo::{marks, pairing, states};
+    use super::demo::{marks, pairing, states, synced};
     use super::*;
     use crate::loopdeck::command::{Command, Verb};
     use std::collections::HashSet;
@@ -944,6 +971,20 @@ mod tests {
         let ids: Vec<_> = ps[0].rows.iter().map(|r| r.id).collect();
         let unique: HashSet<_> = ids.iter().collect();
         assert_eq!(unique.len(), ids.len(), "row ids repeat: {ids:?}");
+    }
+
+    #[test]
+    fn a_code_to_scan_while_pairing() {
+        for v in [sync::View::default(), synced(), pairing()] {
+            let p = build(&states()[0], 4, 1.0, &[], &v);
+            let r = p.rows.iter().find(|r| r.id == "qr").unwrap();
+            let Item::Qr { rows } = &r.items[0] else {
+                panic!()
+            };
+            assert_eq!(r.hidden, v.code.is_none());
+            assert_eq!(rows.is_empty(), v.code.is_none());
+            assert!(rows.iter().all(|l| l.len() == rows.len()), "square");
+        }
     }
 
     #[test]

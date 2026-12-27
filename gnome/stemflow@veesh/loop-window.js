@@ -36,7 +36,7 @@ const ControlProxy = Gio.DBusProxy.makeProxyWrapper(IFACE);
 const PLACES = {
     now: 'title', strip: 'title', info: 'top', hint: 'hint', beat: 'bars', actions: 'bars',
     view: 0, transport: 1, grab: 1, edit: 2, units: 2, speed: 3, pitch: 4, chips: 5, bookmarks: 'side',
-    share: 'side', sync: 'side', pair: 'side', unpair: 'side', stems_only: null, mono: null,
+    share: 'side', sync: 'side', qr: 'side', scan: 'side', pair: 'side', unpair: 'side', stems_only: null, mono: null,
 };
 
 const CSS = `
@@ -379,6 +379,37 @@ function widget(kind, win) {
             },
         };
     }
+    case 'qr': {
+        const actor = new Gtk.DrawingArea({ hexpand: true, content_height: 145 });
+        actor.set_draw_func((_, cr, w, h) => {
+            const n = j.rows?.length;
+            if (n) {
+                // whole pixels a square, or a scanner sees seams
+                const px = Math.max(1, Math.floor(Math.min(w, h) / n));
+                const [x0, y0] = [Math.floor((w - n * px) / 2), Math.floor((h - n * px) / 2)];
+                cr.setSourceRGB(1, 1, 1);
+                cr.rectangle(x0, y0, n * px, n * px);
+                cr.fill();
+                cr.setSourceRGB(0, 0, 0);
+                j.rows.forEach((r, y) => [...r].forEach((c, x) => {
+                    if (c === '1')
+                        cr.rectangle(x0 + x * px, y0 + y * px, px, px);
+                }));
+                cr.fill();
+            }
+            cr.$dispose();
+        });
+        return {
+            actor, update: x => {
+                const same = `${x.rows}` === `${j.rows}`;
+                j = x;
+                if (!same)
+                    actor.queue_draw();
+            },
+        };
+    }
+    case 'scan': // (the phone's: its row is hidden here)
+        return { actor: box([]), update: () => {} };
     case 'bookmarks': {
         let key = '';
         const title = label('', 'title');

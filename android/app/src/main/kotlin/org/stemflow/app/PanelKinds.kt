@@ -13,6 +13,8 @@ enum class PanelKind(val wire: String) {
     SLIDER("slider"),
     LOOP_VIEW("loop_view"),
     SHARE("share"),
+    QR("qr"),
+    SCAN("scan"),
     BOOKMARKS("bookmarks");
 
     companion object {

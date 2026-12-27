@@ -11,5 +11,7 @@ enum PanelKind: String, CaseIterable {
     case slider
     case loopView = "loop_view"
     case share
+    case qr
+    case scan
     case bookmarks
 }

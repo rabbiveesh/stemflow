@@ -4,7 +4,7 @@
 //! **Pairing**, once: one device shows six digits (`loop pair`), the other is given
 //! them (`loop join <code>`). SPAKE2 turns the digits into a key that someone listening
 //! can't guess at afterwards, and a wrong code costs one of three tries, so six digits
-//! are enough. Over that they agree a random key of their own, kept in `sync.json`.
+//! are enough. (A phone can scan them instead: `qr`.) Over that they agree a random key of their own, kept in `sync.json`.
 //!
 //! **Syncing**: whoever has news (or opens the app, or hasn't for a minute) connects to
 //! the other, both send all their loops and deletions, and both merge. The connection
@@ -337,9 +337,35 @@ fn broadcasts() -> Vec<IpAddr> {
     v
 }
 
-/// "482 913", as typed: with or without the space.
+/// What a scanned code says before the digits, so that any other is told apart.
+/// (Capitals: a QR code holds them in half the space.)
+const SCANNED: &str = "STEMFLOW-PAIR:";
+
+/// The code to scan instead of typing `code`: its rows, top to bottom, a `1` for each
+/// dark square, with the white border a scanner needs.
+pub fn qr(code: &str) -> Vec<String> {
+    const BORDER: i32 = 4;
+    let q = qrcodegen::QrCode::encode_text(
+        &format!("{SCANNED}{}", digits(code)),
+        qrcodegen::QrCodeEcc::Medium,
+    )
+    .expect("a few letters fit");
+    let all = -BORDER..q.size() + BORDER;
+    all.clone()
+        .map(|y| {
+            all.clone()
+                .map(|x| if q.get_module(x, y) { '1' } else { '0' })
+                .collect()
+        })
+        .collect()
+}
+
+/// "482 913", as typed: with or without the space; or as scanned.
 fn digits(code: &str) -> String {
-    code.chars()
+    let code = code.trim();
+    code.strip_prefix(SCANNED)
+        .unwrap_or(code)
+        .chars()
         .filter(|c| !c.is_whitespace() && *c != '-')
         .collect()
 }
@@ -442,7 +468,7 @@ impl Node {
             .map(|c| format!("{} {}", &c.digits[..3], &c.digits[3..]));
         let names: Vec<&str> = st.peers.iter().map(|p| p.name.as_str()).collect();
         let text = if let Some(c) = &code {
-            format!("Enter {c} on the other device")
+            format!("Scan this or enter {c}")
         } else if !st.note.is_empty() {
             st.note.clone()
         } else if let Some((who, at)) = &st.last {
@@ -1134,6 +1160,8 @@ mod tests {
     #[test]
     fn small_things() {
         assert_eq!(digits(" 482 913 "), "482913");
+        assert_eq!(digits("STEMFLOW-PAIR:482913"), "482913");
+        assert_ne!(digits("https://example.com/482913"), "482913");
         assert_eq!(unhex(&hex(&[0, 171, 255])).unwrap(), [0, 171, 255]);
         assert!(unhex("abc").is_err() && unhex("zz").is_err());
         assert!(broadcasts().contains(&IpAddr::V4(Ipv4Addr::BROADCAST)));

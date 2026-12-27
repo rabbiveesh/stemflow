@@ -242,7 +242,7 @@ class MainActivity : Activity() {
     private fun placeRow(id: String): LinearLayout = when (id) {
         "now" -> nowBox
         "strip" -> stripBox
-        "bookmarks", "share", "sync", "pair", "unpair" -> bookmarksBox
+        "bookmarks", "share", "sync", "qr", "scan", "pair", "unpair" -> bookmarksBox
         "stems_only", "mono" -> stemsLoopBox
         else -> loopsBox
     }
