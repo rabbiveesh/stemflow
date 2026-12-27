@@ -50,12 +50,12 @@ object Palette {
         "vocals" -> 0xFF9A5647.toInt()
         "other" -> 0xFF3F7672.toInt()
         "piano" -> 0xFF6E5A8C.toInt()
+        "lead_piano" -> 0xFF6E5A8C.toInt()
+        "comp_piano" -> 0xFF85506F.toInt()
         "guitar" -> 0xFF7F6732.toInt()
         "lead_guitar" -> 0xFF7F6732.toInt()
         "rhythm_guitar" -> 0xFF5A7350.toInt()
         "drums" -> 0xFF756B58.toInt()
-        "lead_piano" -> 0xFF6E5A8C.toInt()
-        "comp_piano" -> 0xFF85506F.toInt()
         else -> BAND_FILL
     }
 
@@ -65,12 +65,12 @@ object Palette {
         "vocals" -> 0xFFD08B78.toInt()
         "other" -> 0xFF78B3AD.toInt()
         "piano" -> 0xFFA893C9.toInt()
+        "lead_piano" -> 0xFFA893C9.toInt()
+        "comp_piano" -> 0xFFCB8FB2.toInt()
         "guitar" -> 0xFFCBAA5E.toInt()
         "lead_guitar" -> 0xFFCBAA5E.toInt()
         "rhythm_guitar" -> 0xFF93B183.toInt()
         "drums" -> 0xFFCEC2A6.toInt()
-        "lead_piano" -> 0xFFA893C9.toInt()
-        "comp_piano" -> 0xFFCB8FB2.toInt()
         else -> BAND
     }
 }
