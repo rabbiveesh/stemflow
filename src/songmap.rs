@@ -110,6 +110,8 @@ pub struct SongMap {
     /// Set by `cut`: the next anchor starts a segment whatever it says.
     cut_why: Option<String>,
     cut_floor_ms: Option<i64>,
+    /// The song can't have carried on before this frame (it was paused still).
+    cut_frame: i64,
 }
 
 impl SongMap {
@@ -139,7 +141,17 @@ impl SongMap {
         if !self.segments.is_empty() {
             self.cut_why = Some(why.to_string());
             self.cut_floor_ms = to_ms;
+            self.cut_frame = i64::MIN;
         }
+    }
+
+    /// The player sits paused at `ms`, at buffer frame `frame`: when it plays, the song
+    /// carries on from there, so its stretch reaches back to that point and not just to
+    /// where the player was next asked (a loop from a song's start fell out of the map
+    /// when the song was skipped to while paused).
+    pub fn paused_at(&mut self, frame: i64, ms: i64) {
+        self.cut("paused", Some(ms));
+        self.cut_frame = frame;
     }
 
     /// The player says buffer frame `a.frame` is at `a.ms`. None if that carries on
@@ -170,6 +182,8 @@ impl SongMap {
             // only if the player has caught up with the seek
             self.cut_floor_ms
                 .filter(|&f| f >= 0 && (0..=10_000).contains(&(a.ms - f)))
+                // (further back than the pause: it was moved while paused)
+                .filter(|&f| a.frame_of(f) >= self.cut_frame.saturating_sub(EDGE_MS * RATE / 1000))
         } else if !p.song.same(&a.song) && (0..=15_000).contains(&a.ms) {
             Some(0) // the next track, caught near its start: it began at 0
         } else {
