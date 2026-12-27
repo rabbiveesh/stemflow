@@ -70,6 +70,9 @@ enum Cmd {
         /// Seconds to record in each state.
         #[arg(long, default_value_t = 3.0)]
         seconds: f32,
+        /// Also save the recordings (volume undone) as WAV files in this folder.
+        #[arg(long)]
+        save: Option<PathBuf>,
     },
     /// Run the streaming pipeline over a WAV file (44.1 kHz) and write the result.
     File {
@@ -522,7 +525,11 @@ fn main() -> Result<()> {
             seconds,
         } => audio::passthrough(&grab, output, seconds),
         #[cfg(windows)]
-        Cmd::MuteTest { grab, seconds } => audio::wasapi::mute_test(&grab, seconds),
+        Cmd::MuteTest {
+            grab,
+            seconds,
+            save,
+        } => audio::wasapi::mute_test(&grab, seconds, save.as_deref()),
         Cmd::Beats { opts, input, meter } => {
             let r = hound::WavReader::open(&input)?;
             let spec = r.spec();

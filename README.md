@@ -271,8 +271,8 @@ cargo build --release
 ```
 
 `stemflow mute-test` answers the port's first question on a real machine. Play something
-in Spotify and run it: for about 20 s it records Spotify as it plays, muted, turned down to
-0 and to 10%, and prints what the recording heard. Spotify goes quiet for parts of that,
+in Spotify and run it: for about 20 s it records Spotify as it plays, muted, and turned down
+to 0, -60 dB and -100 dB, and prints what the recording heard. Spotify goes quiet for parts of that,
 then gets its volume back. `--grab` picks another app.
 
 ## GNOME Shell extension (GNOME 42)
