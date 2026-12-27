@@ -262,18 +262,26 @@ echo "snap solo" | nc -U ~/Library/Application\ Support/stemflow/control.sock   
 
 ## Windows (in progress)
 
-It builds, passes the tests and runs models on WAV files on the CPU (`stemflow file`,
-`stemflow verify`); there's no live audio, GPU or tray app yet. In Git Bash:
+Needs Windows 10 2004 or later. It builds, plays an app through stemflow and runs models on
+the CPU; there's no GPU, player control (pausing Spotify for loops) or tray app yet. In Git
+Bash:
 
 ```bash
 tools/fetch-ort.sh cpu
 cargo build --release
+./target/release/stemflow passthrough      # no model: Spotify -> stemflow -> speakers
 ```
 
-`stemflow mute-test` answers the port's first question on a real machine. Play something
-in Spotify and run it: for about 20 s it records Spotify as it plays, muted, and turned down
-to 0, -60 dB and -100 dB, and prints what the recording heard. Spotify goes quiet for parts of that,
-then gets its volume back. `--grab` picks another app.
+Windows can record one app, but not take it off the speakers, and a muted app records as
+silence. So while stemflow runs it turns the app down by 100 dB in the volume mixer, which
+nobody hears, and turns its own copy up by as much. (`stemflow mute-test` shows what a
+recording hears in each case.) If you change the app's volume in the mixer meanwhile, the
+copy follows, and the app gets its volume back when stemflow stops. Windows remembers that
+volume, so if stemflow was killed the app stays silent until stemflow next runs, or:
+
+```bash
+stemflow restore      # --grab for an app other than Spotify
+```
 
 ## GNOME Shell extension (GNOME 42)
 

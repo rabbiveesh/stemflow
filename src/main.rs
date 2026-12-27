@@ -74,6 +74,14 @@ enum Cmd {
         #[arg(long)]
         save: Option<PathBuf>,
     },
+    /// Turn an app back up that stemflow left silent (it was killed, or the computer lost
+    /// power, while live). Starting live mode does this too.
+    #[cfg(windows)]
+    Restore {
+        /// The app: part of its executable's name (case-insensitive).
+        #[arg(long, default_value = "spotify")]
+        grab: String,
+    },
     /// Run the streaming pipeline over a WAV file (44.1 kHz) and write the result.
     File {
         #[command(flatten)]
@@ -400,6 +408,12 @@ fn wrap(o: &Opts, sep: Box<dyn Separator + Send>) -> Result<Streamer<Box<dyn Sep
 }
 
 fn main() -> Result<()> {
+    let r = run();
+    audio::release();
+    r
+}
+
+fn run() -> Result<()> {
     match Cli::parse().cmd {
         Cmd::Live {
             opts,
@@ -525,11 +539,13 @@ fn main() -> Result<()> {
             seconds,
         } => audio::passthrough(&grab, output, seconds),
         #[cfg(windows)]
+        Cmd::Restore { grab } => audio::wasapi::restore(&grab),
+        #[cfg(windows)]
         Cmd::MuteTest {
             grab,
             seconds,
             save,
-        } => audio::wasapi::mute_test(&grab, seconds, save.as_deref()),
+        } => audio::wasapi::mute_test::run(&grab, seconds, save.as_deref()),
         Cmd::Beats { opts, input, meter } => {
             let r = hound::WavReader::open(&input)?;
             let spec = r.spec();

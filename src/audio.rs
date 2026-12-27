@@ -8,6 +8,8 @@
 mod coreaudio;
 #[cfg(target_os = "linux")]
 mod pulse;
+#[cfg(any(target_os = "macos", windows))]
+mod resample;
 #[cfg(windows)]
 pub mod wasapi;
 #[cfg(target_os = "macos")]
@@ -64,11 +66,16 @@ const BLOCK: usize = SAMPLE_RATE as usize / 50;
 
 static BEFORE_EXIT: std::sync::OnceLock<Box<dyn Fn() + Send + Sync>> = std::sync::OnceLock::new();
 
-/// Stop stemflow, giving the app its sound back first (if a route is open).
-pub fn quit() -> ! {
+/// Give the app its sound back, if a route is open.
+pub fn release() {
     if let Some(f) = BEFORE_EXIT.get() {
         f();
     }
+}
+
+/// Stop stemflow, giving the app its sound back first.
+pub fn quit() -> ! {
+    release();
     // Skip atexit/static destructors: tearing down CUDA under live audio threads segfaults.
     unsafe { libc::_exit(0) }
 }
@@ -80,6 +87,8 @@ fn on_ctrlc(running: Arc<AtomicBool>, cleanup: Box<dyn Fn() + Send + Sync>) -> R
         cleanup();
     }));
     ctrlc::set_handler(|| quit())?;
+    #[cfg(windows)]
+    wasapi::on_close();
     Ok(())
 }
 
