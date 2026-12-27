@@ -60,14 +60,15 @@ rm -rf "$dest" && mkdir -p "$dest/lib"
 cp -a "$libs"/* "$dest/lib/"
 rm -rf "$dest"/lib/{cmake,pkgconfig}
 chmod 755 "$dest"/lib/*
-rm -f "$dest"/lib/*onnxruntime_providers_tensorrt.*
+rm -f "$dest"/lib/*onnxruntime_providers_tensorrt.* "$dest"/lib/*.pdb # 1 GB of debug files
 
 if [[ "$flavor" == cuda ]]; then
   wheels=('nvidia-cuda-runtime-cu12==12.9.*' 'nvidia-cublas-cu12==12.9.*'
     'nvidia-cufft-cu12==11.4.*' 'nvidia-curand-cu12==10.3.*' 'nvidia-cudnn-cu12==9.*')
 fi
 if [[ "$flavor" == cuda && $platform == win-x64 ]]; then
-  uv pip install -q --no-deps --only-binary :all: --python-version 3.12 \
+  # (any Python will do; uv's newest failed to install on a computer without one)
+  UV_PYTHON=3.12 uv pip install -q --no-deps --only-binary :all: --python-version 3.12 \
     --python-platform windows --target "$tmp/libs" "${wheels[@]}"
   cp "$tmp"/libs/nvidia/*/bin/*.dll "$dest/lib/"
 elif [[ "$flavor" == cuda ]]; then
