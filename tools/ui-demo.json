@@ -62,6 +62,34 @@
         },
         {
           "hidden": false,
+          "id": "share",
+          "items": [
+            {
+              "enabled": false,
+              "kind": "share",
+              "label": "Share all",
+              "send": "loop share all"
+            },
+            {
+              "accent": false,
+              "ask": {
+                "ok": "Add",
+                "text": "Paste the whole message you were sent.",
+                "title": "Add shared loops",
+                "value": ""
+              },
+              "enabled": true,
+              "kind": "button",
+              "label": "Paste code…",
+              "on": null,
+              "send": [
+                "loop paste {name}"
+              ]
+            }
+          ]
+        },
+        {
+          "hidden": false,
           "id": "sync",
           "items": [
             {
@@ -108,6 +136,17 @@
           "hidden": true,
           "id": "unpair",
           "items": [
+            {
+              "accent": false,
+              "ask": null,
+              "enabled": true,
+              "kind": "button",
+              "label": "Add a device",
+              "on": null,
+              "send": [
+                "loop pair"
+              ]
+            },
             {
               "accent": false,
               "ask": null,
@@ -998,7 +1037,8 @@
                         "title": "Rename the loop",
                         "value": "Riff"
                       },
-                      "search": "riff wave someone"
+                      "search": "riff wave someone",
+                      "share": "loop share 1700000000002"
                     }
                   ],
                   "title": "Wave — Someone"
@@ -1022,7 +1062,8 @@
                         "title": "Rename the loop",
                         "value": "Intro"
                       },
-                      "search": "intro corcovado someone"
+                      "search": "intro corcovado someone",
+                      "share": "loop share 1700000000000"
                     },
                     {
                       "delete": [
@@ -1041,7 +1082,8 @@
                         "title": "Rename the loop",
                         "value": "Bridge"
                       },
-                      "search": "bridge corcovado someone"
+                      "search": "bridge corcovado someone",
+                      "share": "loop share 1700000000001"
                     }
                   ],
                   "title": "Corcovado — Someone"
@@ -1051,6 +1093,34 @@
               "no_match": "Nothing matches",
               "search_hint": "Search songs and loops",
               "title": "Bookmarks (3)"
+            }
+          ]
+        },
+        {
+          "hidden": false,
+          "id": "share",
+          "items": [
+            {
+              "enabled": true,
+              "kind": "share",
+              "label": "Share all",
+              "send": "loop share all"
+            },
+            {
+              "accent": false,
+              "ask": {
+                "ok": "Add",
+                "text": "Paste the whole message you were sent.",
+                "title": "Add shared loops",
+                "value": ""
+              },
+              "enabled": true,
+              "kind": "button",
+              "label": "Paste code…",
+              "on": null,
+              "send": [
+                "loop paste {name}"
+              ]
             }
           ]
         },
@@ -1066,7 +1136,7 @@
           ]
         },
         {
-          "hidden": false,
+          "hidden": true,
           "id": "pair",
           "items": [
             {
@@ -1102,6 +1172,17 @@
           "hidden": false,
           "id": "unpair",
           "items": [
+            {
+              "accent": false,
+              "ask": null,
+              "enabled": true,
+              "kind": "button",
+              "label": "Add a device",
+              "on": null,
+              "send": [
+                "loop pair"
+              ]
+            },
             {
               "accent": false,
               "ask": null,

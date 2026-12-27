@@ -192,6 +192,7 @@ func makeWidget(_ kind: PanelKind, _ sec: LoopSection) -> Widget {
     case .nudge: return NudgeWidget(sec)
     case .slider: return SliderWidget(sec)
     case .loopView: return LoopViewWidget(sec)
+    case .share: return ShareWidget(sec)
     case .bookmarks: return BookmarksWidget(sec)
     }
 }
@@ -224,6 +225,34 @@ final class ButtonWidget: Widget {
     override func update(_ j: [String: Any]) {
         self.j = j
         b.show(j)
+    }
+}
+
+/// Copies a message with the loops, to send.
+final class ShareWidget: Widget {
+    let b = PlumButton("") {}
+    var j: [String: Any] = [:]
+    var copied = false
+    init(_ sec: LoopSection) {
+        super.init()
+        b.toolTip = "Copy a message with the loops, to send"
+        b.handler = { [unowned self, unowned sec] in
+            guard sec.copy(str(j, "send")) else { return }
+            copied = true
+            update(j)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+                guard let self else { return }
+                self.copied = false
+                self.update(self.j)
+            }
+        }
+    }
+    override var view: NSView { b }
+    override func update(_ j: [String: Any]) {
+        self.j = j
+        var k = j
+        if copied { k["label"] = "Copied" }
+        b.show(k)
     }
 }
 
@@ -425,8 +454,18 @@ final class BookmarksWidget: Widget {
                 play.setContentHuggingPriority(.init(1), for: .horizontal)
                 play.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
                 let ask = m["rename_ask"] as? [String: Any]
+                var share: NSButton!
+                share = icon("doc.on.doc", "Copy a message with the loop, to send") { [unowned self] in
+                    guard sec.copy(str(m, "share")) else { return }
+                    let b = share
+                    b?.image = NSImage(systemSymbolName: "checkmark", accessibilityDescription: "Copied")
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                        b?.image = NSImage(systemSymbolName: "doc.on.doc", accessibilityDescription: nil)
+                    }
+                }
                 let row = NSStackView(views: [
                     play,
+                    share,
                     icon("pencil", str(ask ?? [:], "title")) { [unowned self] in sec.run(lines(m, "rename"), ask: ask) },
                     icon("trash", "Delete the loop") { [unowned self] in sec.run(lines(m, "delete")) },
                 ])
@@ -477,7 +516,7 @@ final class LoopSection: NSObject {
         "now": .title, "info": .top, "strip": .top, "hint": .hint, "beat": .bars, "actions": .bars,
         "view": .line(0), "grab": .line(1), "transport": .line(1), "units": .line(2), "edit": .line(2),
         "speed": .line(3), "pitch": .line(4), "chips": .line(5), "bookmarks": .side,
-        "sync": .side, "pair": .side, "unpair": .side,
+        "share": .side, "sync": .side, "pair": .side, "unpair": .side,
         "stems_only": .setup, "mono": .setup,
     ]
 
@@ -567,6 +606,13 @@ final class LoopSection: NSObject {
         }
     }
 
+    /// The message `line` asks for, to the clipboard.
+    func copy(_ line: String) -> Bool {
+        guard let t = requestAny(line) as? String else { return false }
+        NSPasteboard.general.clearContents()
+        return NSPasteboard.general.setString(t, forType: .string)
+    }
+
     /// A name from the person (nil: cancelled).
     func ask(_ title: String, _ text: String, value: String, ok: String) -> String? {
         NSApp.activate(ignoringOtherApps: true)
@@ -580,7 +626,8 @@ final class LoopSection: NSObject {
         a.accessoryView = f
         a.window.initialFirstResponder = f
         guard a.runModal() == .alertFirstButtonReturn else { return nil }
-        let name = f.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        // (a pasted message can have line breaks, and a line is what's sent)
+        let name = f.stringValue.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
         return name.isEmpty ? nil : name
     }
 

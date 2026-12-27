@@ -13,6 +13,7 @@ mod model;
 mod models;
 mod mono;
 mod palette;
+mod share;
 mod socket;
 mod songmap;
 mod source;

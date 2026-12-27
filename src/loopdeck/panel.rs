@@ -58,6 +58,8 @@ pub struct Mark {
     pub rename: Send,
     pub rename_ask: Ask,
     pub delete: Send,
+    /// As `Item::Share`'s.
+    pub share: String,
 }
 
 #[derive(Serialize, Debug, Clone, PartialEq)]
@@ -135,6 +137,14 @@ pub enum Item {
     LoopView {
         edges: String,
         bar1: String,
+    },
+    /// Asks for a message with `send` (`loop share ...`, answered with the text rather
+    /// than the state; src/share.rs) and hands it over: to the clipboard, or on the
+    /// phone to its share sheet.
+    Share {
+        label: String,
+        send: String,
+        enabled: bool,
     },
     /// The saved loops by recording, with a search field.
     Bookmarks {
@@ -275,6 +285,31 @@ pub fn build(l: &State, meter: u32, feel: f32, marks: &[Bookmark], sync: &sync::
         ],
     );
     row("bookmarks", false, vec![bookmarks(marks)]);
+    // As text, to send to someone (src/share.rs).
+    row(
+        "share",
+        false,
+        vec![
+            Item::Share {
+                label: s("Share all"),
+                send: s("loop share all"),
+                enabled: !marks.is_empty(),
+            },
+            Item::Button {
+                label: s("Paste code…"),
+                send: one("loop paste {name}"),
+                enabled: true,
+                on: None,
+                ask: Some(Ask {
+                    title: s("Add shared loops"),
+                    text: s("Paste the whole message you were sent."),
+                    value: String::new(),
+                    ok: s("Add"),
+                }),
+                accent: false,
+            },
+        ],
+    );
     // The same loops on the person's other devices (src/sync.rs): how that stands,
     // and pairing one, by a code that one shows and the other is given.
     let pairing = sync.code.is_some();
@@ -288,7 +323,7 @@ pub fn build(l: &State, meter: u32, feel: f32, marks: &[Bookmark], sync: &sync::
     );
     row(
         "pair",
-        false,
+        sync.paired && !pairing,
         vec![
             button(
                 if pairing { "Hide code" } else { "Show code" },
@@ -313,7 +348,11 @@ pub fn build(l: &State, meter: u32, feel: f32, marks: &[Bookmark], sync: &sync::
     row(
         "unpair",
         !sync.paired || pairing,
-        vec![button("Unpair", "loop unpair", true)],
+        // (one more: it's given the code this one shows)
+        vec![
+            button("Add a device", "loop pair", true),
+            button("Unpair", "loop unpair", true),
+        ],
     );
 
     let info = if playing {
@@ -594,6 +633,7 @@ fn bookmarks(marks: &[Bookmark]) -> Item {
                             ok: s("Rename"),
                         },
                         delete: one(format!("loop delete {}", b.created)),
+                        share: format!("loop share {}", b.created),
                     })
                     .collect(),
             }
@@ -631,7 +671,8 @@ impl Panel {
         for r in &self.rows {
             for i in &r.items {
                 match i {
-                    Item::Text { .. } => {}
+                    // (a share is a question, not a command)
+                    Item::Text { .. } | Item::Share { .. } => {}
                     Item::Button { send, .. } | Item::Switch { send, .. } => {
                         out.extend(send.iter().map(|l| fill(l)))
                     }

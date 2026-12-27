@@ -62,6 +62,8 @@ pub enum Command {
     Join(String),
     /// Forget the devices paired with.
     Unpair,
+    /// Save the loops in a message someone sent (`crate::share`).
+    Paste(String),
 }
 
 /// What the panel's ◀ ▶ step by: a beat, a bar, or the loop's own length.
@@ -114,7 +116,8 @@ impl FromStr for Command {
     /// `speed <x>`, `pitch <semitones>`, `keep_pitch on|off`, `repair`,
     /// `save <name>`, `recall <created>`, `rename <created> <name>`,
     /// `delete <created>`, `playpause`, `stems_only on|off`, `mono_in on|off`,
-    /// `mono_out on|off`, `pair`, `join <code>`, `unpair`.
+    /// `mono_out on|off`, `pair`, `join <code>`, `unpair`,
+    /// `paste <message>`.
     fn from_str(cmd: &str) -> Result<Command> {
         let cmd = cmd.trim();
         let mut w = cmd.split_whitespace();
@@ -202,6 +205,7 @@ impl FromStr for Command {
                 Command::Join(code)
             }
             "unpair" => Command::Unpair,
+            "paste" => Command::Paste(rest(1)),
             n => match n.parse::<usize>() {
                 Ok(bars) if (1..=64).contains(&bars) => Command::Bars(bars),
                 _ => bail!("unknown loop command `{n}`"),
@@ -237,7 +241,7 @@ impl fmt::Display for Command {
                 write!(f, "{w} {}", onoff(*v))
             }
             Command::Speed(x) | Command::Pitch(x) => write!(f, "{w} {x}"),
-            Command::Save(x) | Command::Join(x) => write!(f, "{w} {x}"),
+            Command::Save(x) | Command::Join(x) | Command::Paste(x) => write!(f, "{w} {x}"),
             Command::Recall(c) | Command::Delete(c) => write!(f, "{w} {c}"),
             Command::Rename { created, name } => write!(f, "{w} {created} {name}"),
         }
@@ -279,6 +283,7 @@ impl Command {
                 Verb::Pair => Command::Pair,
                 Verb::Join => Command::Join("482 913".into()),
                 Verb::Unpair => Command::Unpair,
+                Verb::Paste => Command::Paste("A loop: stemflow1.eJw".into()),
             })
             .collect()
     }

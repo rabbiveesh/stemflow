@@ -30,6 +30,8 @@ libc = "0.2"
 spake2 = "0.4"
 snow = "0.10"
 getrandom = "0.4"
+base64 = "0.23"
+miniz_oxide = "0.9"
 
 [build-dependencies]
 cc = "1"

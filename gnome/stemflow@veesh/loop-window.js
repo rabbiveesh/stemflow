@@ -24,6 +24,7 @@ const IFACE = `
     <property name="LoopState" type="s" access="read"/>
     <method name="LoopPanel"><arg type="s" direction="out"/></method>
     <method name="LoopView"><arg type="u" direction="in"/><arg type="s" direction="out"/></method>
+    <method name="LoopShare"><arg type="s" direction="in"/><arg type="s" direction="out"/></method>
     <method name="Send"><arg type="s" direction="in"/></method>
   </interface>
 </node>`;
@@ -35,7 +36,7 @@ const ControlProxy = Gio.DBusProxy.makeProxyWrapper(IFACE);
 const PLACES = {
     now: 'title', strip: 'title', info: 'top', hint: 'hint', beat: 'bars', actions: 'bars',
     view: 0, transport: 1, grab: 1, edit: 2, units: 2, speed: 3, pitch: 4, chips: 5, bookmarks: 'side',
-    sync: 'side', pair: 'side', unpair: 'side', stems_only: null, mono: null,
+    share: 'side', sync: 'side', pair: 'side', unpair: 'side', stems_only: null, mono: null,
 };
 
 const CSS = `
@@ -54,6 +55,7 @@ button.accent:not(:disabled) { background: ${PLUM.live}; color: ${PLUM.dark}; }
 button.flat, windowcontrols button { background: transparent; }
 button.flat:hover { background: ${PLUM.button}; }
 button.mark { padding: 4px 6px; }
+button.icon { padding: 4px 5px; min-width: 16px; }
 button.mark label { font-weight: normal; font-size: 9pt; }
 entry { background: ${PLUM.dark}; color: ${PLUM.ink}; border: 1px solid ${PLUM.button}; box-shadow: none; }
 scale trough { background: ${PLUM.track}; min-height: 8px; border-radius: 4px; border: none; }
@@ -360,6 +362,23 @@ function widget(kind, win) {
         win.view.onBarOne = i => win.run([j.bar1.replace('{beat}', `${i}`)]);
         return { actor: win.view, update: x => (j = x) };
     }
+    case 'share': {
+        const actor = button('', b => win.share(j.send, () => {
+            b.label = 'Copied';
+            GLib.timeout_add(GLib.PRIORITY_DEFAULT, 1500, () => {
+                b.label = j.label;
+                return GLib.SOURCE_REMOVE;
+            });
+        }), { hexpand: true, tooltip_text: 'Copy a message with the loops, to send' });
+        return {
+            actor, update: x => {
+                if (x.label !== j.label)
+                    actor.label = x.label;
+                j = x;
+                actor.sensitive = j.enabled;
+            },
+        };
+    }
     case 'bookmarks': {
         let key = '';
         const title = label('', 'title');
@@ -380,11 +399,19 @@ function widget(kind, win) {
                     const play = button('', () => win.run(m.play), { hexpand: true, css_classes: ['flat', 'mark'],
                         child: label(m.label), tooltip_text: m.label });
                     const icon = (name, tip, act) => {
-                        const b = button('', act, { css_classes: ['flat'], tooltip_text: tip });
+                        const b = button('', act, { css_classes: ['flat', 'icon'], tooltip_text: tip });
                         b.icon_name = name;
                         return b;
                     };
-                    list.append(box([play,
+                    const share = icon('edit-copy-symbolic', 'Copy a message with the loop, to send', () =>
+                        win.share(m.share, () => {
+                            share.icon_name = 'object-select-symbolic';
+                            GLib.timeout_add(GLib.PRIORITY_DEFAULT, 1500, () => {
+                                share.icon_name = 'edit-copy-symbolic';
+                                return GLib.SOURCE_REMOVE;
+                            });
+                        }));
+                    list.append(box([play, share,
                         icon('document-edit-symbolic', m.rename_ask.title, () => win.run(m.rename, m.rename_ask)),
                         icon('user-trash-symbolic', 'Delete the loop', () => win.run(m.delete))], false, 0));
                 }
@@ -531,6 +558,16 @@ class LoopWindow {
             go(null);
     }
 
+    /* The message `line` asks for, to the clipboard. */
+    share(line, done) {
+        this._proxy?.LoopShareRemote(line, (res, err) => {
+            if (err)
+                return this._error(err.message.replace(/^.*InvalidArgs: /, ''));
+            this.win.get_clipboard().set_content(Gdk.ContentProvider.new_for_value(res[0]));
+            done();
+        });
+    }
+
     _error(text) {
         const d = new Gtk.MessageDialog({ transient_for: this.win, modal: true, text, buttons: Gtk.ButtonsType.CLOSE });
         d.connect('response', () => d.destroy());
@@ -545,7 +582,8 @@ class LoopWindow {
         const entry = new Gtk.Entry({ text: ask.value, activates_default: true });
         d.get_message_area().append(entry);
         d.connect('response', (_d, r) => {
-            const name = entry.text.trim();
+            // (a pasted message can have line breaks, and a line is what's sent)
+            const name = entry.text.replace(/\s+/g, ' ').trim();
             d.destroy();
             if (r === Gtk.ResponseType.OK && name)
                 done(name);

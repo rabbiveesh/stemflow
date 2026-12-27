@@ -118,6 +118,7 @@ class LoopPanel(
         PanelKind.NUDGE -> NudgeWidget()
         PanelKind.SLIDER -> SliderWidget()
         PanelKind.LOOP_VIEW -> LoopViewWidget().also { views += it }
+        PanelKind.SHARE -> ShareWidget()
         PanelKind.BOOKMARKS -> BookmarksWidget()
     }
 
@@ -176,6 +177,19 @@ class LoopPanel(
                 b.background = a.rounded(a.live, 19)
                 b.setTextColor(a.onAccent)
             }
+        }
+    }
+
+    inner class ShareWidget : Widget() {
+        private var o = JSONObject()
+        private val b: Button = a.button("", chip = true, weight = 0f) { Loops.share(a, o.optString("send")) }
+            .apply { isSingleLine = true }
+        override val view: View = b
+        override fun update(o: JSONObject) {
+            this.o = o
+            b.text = o.optString("label")
+            b.isEnabled = o.optBoolean("enabled", true)
+            b.alpha = if (b.isEnabled) 1f else 0.4f
         }
     }
 
@@ -493,8 +507,9 @@ class LoopPanel(
         private fun menu(m: JSONObject) {
             AlertDialog.Builder(a)
                 .setTitle(m.optString("label"))
-                .setItems(arrayOf("Rename", "Delete")) { _, which ->
-                    if (which == 0) ask(m.optJSONObject("rename_ask") ?: JSONObject(), lines(m.optJSONArray("rename")))
+                .setItems(arrayOf("Share", "Rename", "Delete")) { _, which ->
+                    if (which == 0) Loops.share(a, m.optString("share"))
+                    else if (which == 1) ask(m.optJSONObject("rename_ask") ?: JSONObject(), lines(m.optJSONArray("rename")))
                     else AlertDialog.Builder(a)
                         .setTitle("Delete this loop?")
                         .setMessage(m.optString("label"))

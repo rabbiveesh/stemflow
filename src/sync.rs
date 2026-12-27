@@ -915,8 +915,15 @@ pub fn host_name() -> String {
     }
 }
 
-/// `c` if it's about syncing; None if it isn't. It needs no deck.
+/// Do `c` if it's about loops coming from elsewhere; None if it isn't. It needs no deck.
 pub fn command(c: &Command) -> Option<Result<()>> {
+    if let Command::Paste(text) = c {
+        return Some(crate::share::paste(text).map(|added| {
+            if let Some(n) = NODE.get() {
+                n.note(added);
+            }
+        }));
+    }
     if !matches!(c, Command::Pair | Command::Join(_) | Command::Unpair) {
         return None;
     }

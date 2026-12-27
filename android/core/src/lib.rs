@@ -35,6 +35,8 @@ mod models;
 mod mono;
 #[path = "../../../src/palette.rs"]
 mod palette;
+#[path = "../../../src/share.rs"]
+mod share;
 #[path = "../../../src/songmap.rs"]
 mod songmap;
 #[path = "../../../src/spec.rs"]

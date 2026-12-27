@@ -379,6 +379,24 @@ pub extern "system" fn Java_org_stemflow_app_Native_idleCommand<'l>(
     }
 }
 
+/// The message to send for a panel's `loop share ...` line (src/share.rs): null if
+/// there's no such loop.
+#[no_mangle]
+pub extern "system" fn Java_org_stemflow_app_Native_shareText<'l>(
+    mut env: JNIEnv<'l>,
+    _: JClass<'l>,
+    dir: JString<'l>,
+    line: JString<'l>,
+) -> jstring {
+    let mut s = |j: &JString| env.get_string(j).map(String::from).unwrap_or_default();
+    let (dir, line) = (s(&dir), s(&line));
+    bookmarks::set_state_dir(dir.into());
+    match crate::share::message(line.trim().trim_start_matches("loop share").trim()) {
+        Ok(t) => jstr(&mut env, &t),
+        Err(_) => std::ptr::null_mut(),
+    }
+}
+
 /// Sync the saved loops in `dir` with the person's other devices, as `name` to them,
 /// while `active` (the app is on screen, or stemflow is on).
 #[no_mangle]

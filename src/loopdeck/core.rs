@@ -1275,7 +1275,7 @@ impl Core {
                 super::save_stems_only(v);
             }
             // (what runs the deck does these before they get here)
-            Command::Pair | Command::Join(_) | Command::Unpair => {
+            Command::Pair | Command::Join(_) | Command::Unpair | Command::Paste(_) => {
                 if let Some(Err(e)) = crate::sync::command(&c) {
                     self.say(msg(e));
                 }

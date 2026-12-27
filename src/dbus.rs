@@ -284,6 +284,12 @@ impl Service {
         crate::bookmarks::list_json()
     }
 
+    /// The message for a panel's `loop share ...` line (`crate::share`).
+    fn loop_share(&self, line: &str) -> zbus::fdo::Result<String> {
+        let what = line.trim().trim_start_matches("loop share").trim();
+        crate::share::message(what).map_err(|e| zbus::fdo::Error::InvalidArgs(format!("{e:#}")))
+    }
+
     /// The loop panel, as JSON (`loopdeck::panel`): what the extension shows. It
     /// changes when LoopState does.
     fn loop_panel(&self) -> String {

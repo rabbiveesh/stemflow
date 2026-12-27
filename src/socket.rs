@@ -24,7 +24,9 @@
 //! loop bookmarks             -> the saved loops, not the state (also loop save <name>,
 //!                            recall|delete <created>, rename <created> <name>, repair,
 //!                            playpause, stems_only on|off, mono_in on|off,
-//!                            mono_out on|off, pair, join <code>, unpair)
+//!                            mono_out on|off, pair, join <code>, unpair,
+//!                            paste <message>)
+//! loop share <created>|all   -> a message with the loop's code (src/share.rs), as a string
 //! quit                       stop stemflow (as Ctrl-C would), after replying
 //! ```
 //!
@@ -102,6 +104,13 @@ fn handle(conn: UnixStream, ctl: &Control, info: &Info) -> Result<()> {
         // `loop bookmarks`: the saved loops, instead of the state
         if line.trim() == "loop bookmarks" {
             out.write_all(crate::bookmarks::list_json().as_bytes())?;
+            out.write_all(b"\n")?;
+            continue;
+        }
+        // `loop share <created>|all`: the message to send, as a JSON string, or null
+        if let Some(what) = line.trim().strip_prefix("loop share") {
+            let t = crate::share::message(what.trim()).ok();
+            out.write_all(serde_json::json!(t).to_string().as_bytes())?;
             out.write_all(b"\n")?;
             continue;
         }

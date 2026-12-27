@@ -12,6 +12,7 @@ enum class PanelKind(val wire: String) {
     NUDGE("nudge"),
     SLIDER("slider"),
     LOOP_VIEW("loop_view"),
+    SHARE("share"),
     BOOKMARKS("bookmarks");
 
     companion object {

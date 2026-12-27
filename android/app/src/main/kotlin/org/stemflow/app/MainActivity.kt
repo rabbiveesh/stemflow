@@ -242,7 +242,7 @@ class MainActivity : Activity() {
     private fun placeRow(id: String): LinearLayout = when (id) {
         "now" -> nowBox
         "strip" -> stripBox
-        "bookmarks", "sync", "pair", "unpair" -> bookmarksBox
+        "bookmarks", "share", "sync", "pair", "unpair" -> bookmarksBox
         "stems_only", "mono" -> stemsLoopBox
         else -> loopsBox
     }
@@ -344,7 +344,7 @@ class MainActivity : Activity() {
         bookmarksBox = column().apply { setPadding(dp(4), dp(18), dp(4), 0) }
         val foot = label(
             "Tap a loop to go back there: the player seeks a few seconds before it, you hear the run-up, " +
-                "and the loop comes back with its bars. Long-press to rename or delete.",
+                "and the loop comes back with its bars. Long-press to share, rename or delete.",
             12f, muted,
         ).apply { setPadding(dp(20), dp(14), dp(20), 0) }
         return page(bookmarksBox, foot)
