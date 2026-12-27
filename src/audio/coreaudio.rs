@@ -14,10 +14,10 @@
 //! and the device open fine, but the device never runs (macOS 26), or the tap
 //! hears only silence; `Cap::read` and `regrab` notice each and say what to allow.
 
+use super::resample::Rs;
 use super::{Capture, Io, Playback};
 use crate::model::SAMPLE_RATE;
 use anyhow::{anyhow, bail, Result};
-use audioadapter_buffers::direct::InterleavedSlice;
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::AnyThread;
@@ -28,7 +28,6 @@ use objc2_core_audio_types::{
 };
 use objc2_core_foundation::CFDictionary;
 use objc2_foundation::{NSArray, NSDictionary, NSNumber, NSString, NSUUID};
-use rubato::{Fft, FixedSync, Resampler};
 use std::ffi::{c_void, CStr};
 use std::mem::{size_of, MaybeUninit};
 use std::ptr::{null, NonNull};
@@ -357,52 +356,6 @@ unsafe extern "C-unwind" fn io_proc(
         }
     }
     0
-}
-
-/// Synchronous resampling of interleaved stereo, any chunk size in.
-struct Rs {
-    r: Fft<f32>,
-    pending: Vec<f32>,
-    out: Vec<f32>,
-}
-
-impl Rs {
-    fn new(from: u32, to: u32) -> Result<Option<Self>> {
-        if from == to {
-            return Ok(None);
-        }
-        let chunk = from as usize / 50;
-        let r = Fft::<f32>::new(from as usize, to as usize, chunk, 1, 2, FixedSync::Input)
-            .map_err(|e| anyhow!("resampler {from} -> {to} Hz: {e:?}"))?;
-        Ok(Some(Rs {
-            r,
-            pending: Vec::new(),
-            out: Vec::new(),
-        }))
-    }
-
-    fn push(&mut self, x: &[f32]) -> Result<Vec<f32>> {
-        self.pending.extend_from_slice(x);
-        let mut res = Vec::new();
-        loop {
-            let need = self.r.input_frames_next();
-            if self.pending.len() < 2 * need {
-                return Ok(res);
-            }
-            let n_out = self.r.output_frames_next();
-            self.out.resize(2 * n_out, 0.0);
-            let inb = InterleavedSlice::new(&self.pending[..2 * need], 2, need)
-                .map_err(|e| anyhow!("{e:?}"))?;
-            let mut outb =
-                InterleavedSlice::new_mut(&mut self.out, 2, n_out).map_err(|e| anyhow!("{e:?}"))?;
-            let (used, wrote) = self
-                .r
-                .process_into_buffer(&inb, &mut outb, None)
-                .map_err(|e| anyhow!("resampling: {e:?}"))?;
-            self.pending.drain(..2 * used);
-            res.extend_from_slice(&self.out[..2 * wrote]);
-        }
-    }
 }
 
 struct Cap {

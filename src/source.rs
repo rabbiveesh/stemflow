@@ -1,6 +1,6 @@
 //! The captured app as a `loopdeck::Source`: pausing and playing it, what it plays
 //! and where, seeking, and opening a recording. MPRIS on Linux; AppleScript on macOS
-//! (Spotify and Music).
+//! (Spotify and Music); the system media controls on Windows.
 
 use crate::loopdeck::{Now, Source};
 #[allow(unused_imports)]
@@ -296,12 +296,165 @@ impl Source for Player {
     }
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+/// The media controls Windows shows on its volume flyout, which most players (Spotify,
+/// browsers) fill in. They name the song but don't identify it, so a bookmark is matched
+/// by title, artist and album, and `open` can't play one.
+#[cfg(windows)]
+impl Player {
+    fn session(&self) -> windows_core::Result<Option<smtc::Session>> {
+        // the app's id: "Spotify.exe", or for the Store's version its package
+        for s in smtc::Manager::RequestAsync()?.join()?.GetSessions()? {
+            let app = s.SourceAppUserModelId()?.to_string_lossy();
+            if app.to_lowercase().contains(&self.needle) {
+                return Ok(Some(s));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Run `f` on the player; false if there's none, or it says no.
+    fn ask(
+        &self,
+        what: &str,
+        f: impl Fn(&smtc::Session) -> windows_core::Result<windows_future::IAsyncOperation<bool>>,
+    ) -> bool {
+        let r = self.session().and_then(|s| match s {
+            Some(s) => f(&s)?.join(),
+            None => Ok(false),
+        });
+        r.unwrap_or_else(|e| {
+            eprintln!("stemflow: couldn't {what} {}: {e}", self.needle);
+            false
+        })
+    }
+
+    /// Pause or play it, and wait until it has: Spotify says yes before it does either,
+    /// and loses a play that comes while it's still pausing.
+    fn set_playing(&self, on: bool) -> bool {
+        let (what, want) = if on {
+            ("play", smtc::Status::Playing)
+        } else {
+            ("pause", smtc::Status::Paused)
+        };
+        for _ in 0..3 {
+            let sent = self.ask(what, |s| {
+                if on {
+                    s.TryPlayAsync()
+                } else {
+                    s.TryPauseAsync()
+                }
+            });
+            if !sent {
+                return false;
+            }
+            for _ in 0..10 {
+                let now = self
+                    .session()
+                    .and_then(|s| s.map(|s| s.GetPlaybackInfo()?.PlaybackStatus()).transpose());
+                if now.is_ok_and(|n| n == Some(want)) {
+                    return true;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+        }
+        eprintln!("stemflow: {} didn't {what} when asked", self.needle);
+        false
+    }
+
+    fn now_playing(&self) -> windows_core::Result<Option<Now>> {
+        let Some(s) = self.session()? else {
+            return Ok(None);
+        };
+        let song = s.TryGetMediaPropertiesAsync()?.join()?;
+        let title = song.Title()?.to_string_lossy();
+        let t = s.GetTimelineProperties()?;
+        let len_ms = t.EndTime()?.duration / 10_000;
+        if title.is_empty() || len_ms <= 0 {
+            return Ok(None);
+        }
+        let playing = s.GetPlaybackInfo()?.PlaybackStatus()? == smtc::Status::Playing;
+        let since_ms = if playing {
+            ms_since(
+                t.LastUpdatedTime()?.universal_time,
+                std::time::SystemTime::now(),
+            )
+        } else {
+            0
+        };
+        Ok(Some(Now {
+            song: Song {
+                title,
+                artist: song.Artist()?.to_string_lossy(),
+                album: song.AlbumTitle()?.to_string_lossy(),
+                ..Default::default()
+            },
+            ms: (t.Position()?.duration / 10_000 + since_ms).min(len_ms),
+            len_ms,
+            playing,
+        }))
+    }
+}
+
+#[cfg(windows)]
+mod smtc {
+    pub use windows::Media::Control::{
+        GlobalSystemMediaTransportControlsSession as Session,
+        GlobalSystemMediaTransportControlsSessionManager as Manager,
+        GlobalSystemMediaTransportControlsSessionPlaybackStatus as Status,
+    };
+}
+
+/// Milliseconds from `then` (Windows' 100 ns ticks since 1601) to `now`. Players give
+/// their position as of the last time they said, which can be a whole song ago.
+#[cfg(windows)]
+fn ms_since(then: i64, now: std::time::SystemTime) -> i64 {
+    const TO_1970_MS: i64 = 11_644_473_600_000;
+    if then <= 0 {
+        return 0; // never said
+    }
+    let now = now
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as i64);
+    (now + TO_1970_MS - then / 10_000).max(0)
+}
+
+#[cfg(windows)]
+impl Source for Player {
+    fn pause(&self) -> bool {
+        self.set_playing(false)
+    }
+    fn play(&self) -> bool {
+        self.set_playing(true)
+    }
+    fn now(&self) -> Option<Now> {
+        self.now_playing().ok()?
+    }
+    fn seek(&self, ms: i64) -> bool {
+        self.ask("seek", |s| s.TryChangePlaybackPositionAsync(ms * 10_000))
+    }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 impl Source for Player {
     fn pause(&self) -> bool {
         false
     }
     fn play(&self) -> bool {
         false
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+    use std::time::{Duration, UNIX_EPOCH};
+
+    #[test]
+    fn position_age() {
+        let ticks = |ms: i64| (11_644_473_600_000 + ms) * 10_000;
+        let now = UNIX_EPOCH + Duration::from_millis(5_000);
+        assert_eq!(ms_since(ticks(3_500), now), 1_500);
+        assert_eq!(ms_since(ticks(6_000), now), 0);
+        assert_eq!(ms_since(0, now), 0);
     }
 }

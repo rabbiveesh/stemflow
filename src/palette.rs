@@ -1,7 +1,7 @@
 //! stemflow's colours, declared once: the brand's (muted plum, sage for what's on, amber
 //! for Live, the logo's water and leaf) and one for each instrument. Every app's list is
 //! generated from here by `cargo test`: `Palette.swift` on the Mac, `palette.js` on GNOME,
-//! `Palette.kt` and `values/palette.xml` on Android. Stylesheets and icons, which can't
+//! `Palette.kt` and `values/palette.xml` on Android, `tray/src/palette.rs` on Windows. Stylesheets and icons, which can't
 //! read a list, are checked: a colour that isn't here fails the test. So the layouts can
 //! differ and the look can't.
 
@@ -133,6 +133,20 @@ mod tests {
         o + "</resources>\n"
     }
 
+    fn rust() -> String {
+        let mut o = format!("//! {HEAD}\n\nuse eframe::egui::Color32;\n\n");
+        for (n, c, what) in BRAND {
+            o += &format!(
+                "/// {what}\npub const {}: Color32 = Color32::from_rgb(0x{}, 0x{}, 0x{});\n",
+                n.to_uppercase(),
+                &c[1..3],
+                &c[3..5],
+                &c[5..7]
+            );
+        }
+        o
+    }
+
     #[test]
     fn platforms_have_the_palette() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -146,6 +160,7 @@ mod tests {
                 kotlin(),
             ),
             (format!("{app}/res/values/palette.xml"), xml()),
+            ("tray/src/palette.rs".into(), rust()),
         ] {
             let f = root.join(&path);
             if std::fs::read_to_string(&f).ok().as_deref() != Some(want.as_str()) {
@@ -197,6 +212,7 @@ mod tests {
             "gnome/stemflow@veesh",
             "android/app/src/main/kotlin",
             "android/app/src/main/res",
+            "tray/src",
         ] {
             files(&root.join(d), &mut all);
         }
@@ -218,12 +234,12 @@ mod tests {
                         assert!(known.contains(&c), "{name}: {c} isn't in src/palette.rs");
                     }
                 }
-                "swift" | "js" | "kt" => {
+                "swift" | "js" | "kt" | "rs" => {
                     assert!(
                         spelled.is_empty(),
                         "{name}: {spelled:?}: use the palette's names"
                     );
-                    for own in ["Color.rgb(", "Color.argb(", "NSColor(red:"] {
+                    for own in ["Color.rgb(", "Color.argb(", "NSColor(red:", "from_rgb("] {
                         assert!(!text.contains(own), "{name}: `{own}`: use the palette");
                     }
                 }

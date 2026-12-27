@@ -246,7 +246,7 @@ to the stemflow process, so Ctrl-C or a crash gives the app its sound back.
 ```bash
 tools/fetch-ort.sh cpu          # osx-arm64 ONNX Runtime, CoreML provider included
 tools/setup-export-env.sh       # then export the models as above
-cargo build --release
+cargo build --release -p stemflow -p stemflow-tray
 ./target/release/stemflow passthrough      # no model: Spotify -> tap -> speakers, levels per second
 ./target/release/stemflow live             # CPU
 ./target/release/stemflow live --device coreml
@@ -321,6 +321,44 @@ the whole state back as JSON (`src/socket.rs` has the list):
 ```bash
 echo "snap solo" | nc -U ~/Library/Application\ Support/stemflow/control.sock   # Linux: $XDG_RUNTIME_DIR/stemflow.sock
 ```
+
+## Windows (in progress)
+
+Needs Windows 10 2004 or later. It builds, plays an app through stemflow and runs models on
+the CPU, and on NVIDIA GPUs with `tools/fetch-ort.sh cuda` and `--features cuda`, as on Linux
+(BS-RoFormer takes 0.50 s per 1 s hop on an RTX 4060 laptop). Loops pause and seek the player through
+Windows' media controls, which can't open a bookmarked song. In Git Bash:
+
+```bash
+tools/fetch-ort.sh cpu
+cargo build --release -p stemflow -p stemflow-tray
+./target/release/stemflow passthrough      # no model: Spotify -> stemflow -> speakers
+```
+
+Windows can record one app, but not take it off the speakers, and a muted app records as
+silence. So while stemflow runs it turns the app down by 100 dB in the volume mixer, which
+nobody hears, and turns its own copy up by as much. (`stemflow mute-test` shows what a
+recording hears in each case.) If you change the app's volume in the mixer meanwhile, the
+copy follows, and the app gets its volume back when stemflow stops. Windows remembers that
+volume, so if stemflow was killed the app stays silent until stemflow next runs, or:
+
+```bash
+stemflow restore      # --grab for an app other than Spotify
+```
+
+`target/release/stemflow-tray.exe` (`tray/`) is the tray app, with the same mixer and loop
+window as the Mac's and GNOME's, drawn from what stemflow declares. It needs
+Rust 1.96 to build. It starts the `stemflow.exe` next to it, with flags from `STEMFLOW_ARGS` in
+`%LOCALAPPDATA%\stemflow\env` and the log in `stemflow.log` there. The hotkeys are the Mac's, with
+Ctrl+Alt for ⌃⌥. It also builds on Linux, without the icon and the hotkeys, to test its windows:
+
+```bash
+cargo test -p stemflow-tray -- --include-ignored     # pictures in target/tray
+```
+
+The control socket is `%LOCALAPPDATA%\stemflow\control.sock`. Windows redirects that folder for
+anything started from a Store app (a terminal inside the Claude app, say), and sockets don't
+work there: set `STEMFLOW_SOCKET` to a path in `%TEMP%`, for example.
 
 ## GNOME Shell extension (GNOME 42)
 

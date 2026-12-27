@@ -32,16 +32,20 @@
 //!
 //! `echo state | nc -U <socket>` works for a quick look. The socket is
 //! `$STEMFLOW_SOCKET`, else `$XDG_RUNTIME_DIR/stemflow.sock` (Linux), else
-//! `~/Library/Application Support/stemflow/control.sock` (macOS) or
+//! `~/Library/Application Support/stemflow/control.sock` (macOS),
+//! `%LOCALAPPDATA%\stemflow\control.sock` (Windows) or
 //! `~/.local/state/stemflow/control.sock`.
 
 use crate::control::{save_levels, Control};
 use anyhow::{bail, Context, Result};
 use std::io::{BufRead, BufReader, Write};
+#[cfg(unix)]
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
+#[cfg(windows)]
+use uds_windows::{UnixListener, UnixStream};
 
 pub fn path() -> Option<PathBuf> {
     if let Some(p) = std::env::var_os("STEMFLOW_SOCKET") {
@@ -51,6 +55,13 @@ pub fn path() -> Option<PathBuf> {
         if let Some(d) = std::env::var_os("XDG_RUNTIME_DIR") {
             return Some(PathBuf::from(d).join("stemflow.sock"));
         }
+    }
+    if cfg!(windows) {
+        return Some(
+            crate::bookmarks::state_home()?
+                .join("stemflow")
+                .join("control.sock"),
+        );
     }
     let home = PathBuf::from(std::env::var_os("HOME")?);
     Some(if cfg!(target_os = "macos") {
@@ -72,7 +83,10 @@ pub struct Info {
 
 /// Listen on the control socket from a background thread.
 pub fn serve(ctl: Arc<Control>, info: Info) -> Result<PathBuf> {
-    let path = path().context("no HOME")?;
+    serve_at(path().context("no HOME")?, ctl, info)
+}
+
+fn serve_at(path: PathBuf, ctl: Arc<Control>, info: Info) -> Result<PathBuf> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
@@ -162,11 +176,11 @@ fn request(line: &str, ctl: &Control, info: &Info) -> Result<()> {
                 .with_context(|| format!("unknown snap `{name}`"))?;
         }
         "quit" => {
-            // The Ctrl-C handler gives the app its sound back before exiting; give
+            // As Ctrl-C does, this gives the app its sound back before exiting; give
             // the reply a moment to go out first.
             std::thread::spawn(|| {
                 std::thread::sleep(std::time::Duration::from_millis(100));
-                unsafe { libc::kill(libc::getpid(), libc::SIGINT) };
+                crate::audio::quit();
             });
             return Ok(());
         }
@@ -305,16 +319,37 @@ fn state(ctl: &Control, info: &Info, err: Option<&str>) -> String {
 mod tests {
     use super::*;
 
-    #[test]
-    fn requests() {
-        let ctl = Control::new("bass", 1.0, 1.0);
-        let info = Info {
+    fn info() -> Info {
+        Info {
             models: PathBuf::from("/nonexistent"),
             app: "spotify".into(),
             latency: 2.8,
             hop: 1.0,
             beats: false,
-        };
+        }
+    }
+
+    #[test]
+    fn answers_over_the_socket() {
+        crate::bookmarks::use_test_state_dir();
+        let ctl = Control::new("bass", 1.0, 1.0);
+        let dir = std::env::temp_dir().join(format!("sf-sock-{}", std::process::id()));
+        let path = serve_at(dir.join("control.sock"), ctl.clone(), info()).unwrap();
+        let mut c = UnixStream::connect(&path).unwrap();
+        c.write_all(b"set balance 1\n").unwrap();
+        let mut reply = String::new();
+        BufReader::new(c).read_line(&mut reply).unwrap();
+        assert!(reply.starts_with("{\"ok\":true,\"balance\":1,"), "{reply}");
+        assert_eq!(ctl.balance(), 1.0);
+        // a second stemflow leaves the first one's socket alone
+        assert!(serve_at(path, ctl, info()).is_err());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn requests() {
+        let ctl = Control::new("bass", 1.0, 1.0);
+        let info = info();
         // Levels are saved on change; keep that out of the real state dir.
         crate::bookmarks::use_test_state_dir();
         request("snap solo", &ctl, &info).unwrap();

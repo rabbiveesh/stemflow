@@ -926,13 +926,16 @@ pub fn view() -> View {
 /// This computer's name.
 #[allow(dead_code)] // the phone says its own
 pub fn host_name() -> String {
-    let mut b = [0u8; 256];
     #[cfg(unix)]
-    unsafe {
-        libc::gethostname(b.as_mut_ptr().cast(), b.len() - 1);
-    }
-    let n = b.iter().position(|&c| c == 0).unwrap_or(0);
-    let s = String::from_utf8_lossy(&b[..n]);
+    let s = {
+        let mut b = [0u8; 256];
+        unsafe { libc::gethostname(b.as_mut_ptr().cast(), b.len() - 1) };
+        let n = b.iter().position(|&c| c == 0).unwrap_or(0);
+        String::from_utf8_lossy(&b[..n]).into_owned()
+    };
+    // (Windows has no gethostname in libc, but tells every program)
+    #[cfg(not(unix))]
+    let s = std::env::var("COMPUTERNAME").unwrap_or_default();
     let s = s.trim_end_matches(".local").trim_end_matches(".lan");
     if s.is_empty() {
         "computer".into()

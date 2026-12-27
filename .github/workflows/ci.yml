@@ -23,7 +23,7 @@ jobs:
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
-      - run: cargo fmt --check
+      - run: cargo fmt --all --check
       - run: cargo clippy --all-targets -- -D warnings
       # The CUDA path is compile-checked only; there's no GPU on the runner.
       - run: cargo clippy --all-targets --features cuda -- -D warnings
@@ -90,6 +90,125 @@ jobs:
           GH_TOKEN: ${{ github.token }}
       - run: cargo build --release
       - run: ./target/release/stemflow verify
+      # The Windows job checks the same model and reference vectors.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: models
+          path: |
+            models/*.onnx
+            models/ref/
+          retention-days: 1
+
+  windows:
+    # The same build, tests and PyTorch check on Windows (CPU), with the model exported
+    # by the numerics job.
+    name: Windows
+    runs-on: windows-latest
+    needs: numerics
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo clippy --all-targets -- -D warnings
+      # The CUDA path is compile-checked only, as on Linux.
+      - run: cargo clippy --all-targets --features cuda -- -D warnings
+      - run: cargo test --release
+      # The tray app, and pictures of its windows (drawn by Windows' software DirectX).
+      - run: cargo clippy -p stemflow-tray --all-targets -- -D warnings
+      - run: cargo test -p stemflow-tray -- --include-ignored
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tray-windows
+          path: target/tray/*.png
+          retention-days: 7
+      - run: cargo build --release -p stemflow -p stemflow-tray
+      - uses: actions/upload-artifact@v4
+        with:
+          name: stemflow-tray
+          path: target/release/stemflow-tray.exe
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        with:
+          name: stemflow-windows
+          path: target/release/stemflow.exe
+          retention-days: 7
+      - run: tools/fetch-ort.sh cpu
+      - uses: actions/download-artifact@v4
+        with:
+          name: models
+          path: models
+      - run: ./target/release/stemflow.exe verify
+
+  windows-audio:
+    # Report only: the live route on a test tone. The runner has no sound card, so this
+    # installs a virtual one (VB-CABLE). A job of its own without the checkout, since it
+    # runs someone else's installer.
+    name: Windows audio on a virtual sound card (report only)
+    runs-on: windows-latest
+    needs: windows
+    continue-on-error: true
+    timeout-minutes: 10
+    permissions: {}
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: LABSN/sound-ci-helpers@19599c3a177e6420c061a473b5aa63d1bc73c925
+      - uses: actions/download-artifact@v4
+        with:
+          name: stemflow-windows
+      - name: Play a tone
+        run: |
+          mkdir app, copy | Out-Null
+          python -c "
+          import math, struct, wave
+          w = wave.open('tone.wav', 'wb'); w.setnchannels(2); w.setsampwidth(2); w.setframerate(48000)
+          w.writeframes(b''.join(struct.pack('<hh', s, s) for s in (round(8000 * math.sin(2 * math.pi * 220 * i / 48000)) for i in range(48000 * 5))))
+          "
+          $play = '$p = New-Object System.Media.SoundPlayer (Resolve-Path tone.wav).Path; $p.PlayLooping(); Start-Sleep 400'
+          Start-Process powershell -ArgumentList '-NoProfile', '-Command', "`"$play`""
+          Start-Sleep 5
+          [System.Environment]::OSVersion.VersionString
+      - name: What process loopback hears of a muted app
+        run: ./stemflow.exe mute-test --grab powershell --save app
+      # Records what stemflow plays while it plays the tone, so this hears the whole route.
+      - name: Passthrough
+        run: |
+          $p = Start-Process ./stemflow.exe -ArgumentList 'passthrough', '--grab', 'powershell', '--seconds', '35' -PassThru -NoNewWindow -RedirectStandardError pass.log
+          Start-Sleep 5
+          ./stemflow.exe mute-test --grab stemflow --save copy
+          $code = $LASTEXITCODE
+          if (-not $p.WaitForExit(40000)) { 'passthrough did not stop'; $p.Kill(); $code = 1 }
+          Get-Content pass.log
+          'after it stopped:'
+          ./stemflow.exe restore --grab powershell
+          exit $code
+      - name: Killed while live, then restored
+        run: |
+          $p = Start-Process ./stemflow.exe -ArgumentList 'passthrough', '--grab', 'powershell' -PassThru -NoNewWindow -RedirectStandardError kill.log
+          Start-Sleep 5
+          $p.Kill(); $p.WaitForExit()
+          ./stemflow.exe restore --grab powershell
+          ./stemflow.exe restore --grab powershell
+      - name: How clean the tone came back
+        if: always()
+        run: |
+          python -c "
+          import cmath, glob, math, struct
+          for f in sorted(glob.glob('*/*.wav')):
+              b = open(f, 'rb').read(); b = b[b.index(b'data') + 8:]
+              x = [v[0] for v in struct.iter_unpack('<ff', b[:len(b) // 8 * 8])][:44100 * 2]
+              n = len(x); w = 2 * math.pi * 220 / 44100
+              c = 2 / n * sum(v * cmath.exp(-1j * w * i) for i, v in enumerate(x))
+              tone = abs(c) ** 2 / 2
+              rest = sum((v - (c * cmath.exp(1j * w * i)).real) ** 2 for i, v in enumerate(x)) / n
+              print(f, 'silent' if tone < 1e-12 else 'tone %.1f dB, tone to noise %.1f dB' % (10 * math.log10(tone), 10 * math.log10(tone / max(rest, 1e-30))))
+          "
 
   macos:
     # The same build, tests and PyTorch check on Apple Silicon, plus two checks that
