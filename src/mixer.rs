@@ -1208,6 +1208,7 @@ mod tests {
     fn the_small_print_counts_silences() {
         let c = four();
         c.set_lag(3.62);
+        c.set_hop(1.0);
         c.overruns.store(7, Ordering::Relaxed);
         assert_eq!(
             info(&c, "spotify"),
@@ -1263,7 +1264,6 @@ mod tests {
         assert_eq!(c.strips(), ["bass", BAND]);
 
         let d = Control::new("bass", 1.0, 0.0);
-        c.set_hop(1.0);
         d.start(&all()[3]);
         assert_eq!(
             d.stems(),
