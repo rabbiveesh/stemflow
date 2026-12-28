@@ -259,6 +259,9 @@ cargo build --release -p stemflow -p stemflow-tray
   Screen & System Audio Recording.
 - `--grab` matches the bundle id or executable name (`spotify` catches Spotify's
   audio helper). `--output` takes a device name or UID.
+- Without `--output` it plays to the Mac's current output and follows it when it changes.
+  If the app plays but stemflow hears nothing for about 6 s (after a sleep, say), it
+  reopens its route by itself and logs why.
 - Audio runs at the output device's rate (often 48 kHz) and is resampled to and from
   44.1 kHz around the pipeline.
 - `--device coreml` hands what Core ML can run to the GPU / Neural Engine. The first

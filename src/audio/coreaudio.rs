@@ -8,13 +8,19 @@
 //! to the process that made them, so on Ctrl-C (or a crash) the app gets its sound
 //! back without any clean-up.
 //!
+//! The route doesn't outlive everything that happens in a long pause (the Mac sleeps, the
+//! buds go and come back), so `regrab` reopens it: on another output device when the
+//! default changes, and whenever the app plays but nothing is heard (`super::watch`).
+//! `Cap` and `Play` carry on with the new route's rings.
+//!
 //! Recording another app's audio needs the "System Audio Recording" permission,
 //! which macOS gives to the app stemflow was started from (Terminal, iTerm, ...;
 //! over ssh, `sshd-keygen-wrapper`, and there it can't prompt). Without it the tap
 //! and the device open fine, but the device never runs (macOS 26), or the tap
-//! hears only silence; `Cap::read` and `regrab` notice each and say what to allow.
+//! hears only silence; `Cap::read` and `watch` notice each and say what to allow.
 
 use super::resample::Rs;
+use super::watch::{Look, Verdict, Watch};
 use super::{Capture, Io, Playback};
 use crate::model::SAMPLE_RATE;
 use anyhow::{anyhow, bail, Result};
@@ -31,8 +37,8 @@ use objc2_foundation::{NSArray, NSDictionary, NSNumber, NSString, NSUUID};
 use std::ffi::{c_void, CStr};
 use std::mem::{size_of, MaybeUninit};
 use std::ptr::{null, NonNull};
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 const SYSTEM: AudioObjectID = kAudioObjectSystemObject as AudioObjectID;
@@ -187,12 +193,15 @@ fn stream_channels(dev: AudioObjectID, scope: u32) -> Result<Vec<u32>> {
 }
 
 struct Device {
+    /// Another one each time the device connects.
+    id: AudioObjectID,
     uid: String,
     name: String,
 }
 
 fn device(id: AudioObjectID) -> Result<Device> {
     Ok(Device {
+        id,
         uid: get_string(id, kAudioDevicePropertyDeviceUID)?,
         name: get_string(id, kAudioObjectPropertyName).unwrap_or_default(),
     })
@@ -283,6 +292,8 @@ struct Stats {
     /// Largest |sample| captured since the last look (f32 bits; positive floats
     /// order like their bits).
     peak: AtomicU32,
+    /// We played something audible since the last look.
+    sounded: AtomicBool,
     /// Captured frames dropped because the reader fell 2 s behind.
     dropped: AtomicU64,
     /// Callbacks that found too little to play after playback had started.
@@ -347,6 +358,9 @@ unsafe extern "C-unwind" fn io_proc(
             rt.playing = true;
             if let Ok(chunk) = rt.play.read_chunk(2 * m) {
                 let (a, b) = chunk.as_slices();
+                if a.iter().chain(b).any(|v| v.abs() > 1e-4) {
+                    rt.stats.sounded.store(true, Ordering::Relaxed);
+                }
                 for (i, v) in a.iter().chain(b).enumerate() {
                     let c = if i % 2 == 0 { l } else { r };
                     *c.ptr.add((i / 2) * c.stride) = *v;
@@ -358,11 +372,26 @@ unsafe extern "C-unwind" fn io_proc(
     0
 }
 
-struct Cap {
+/// Our end of the ring the IOProc fills.
+struct CapEnd {
     rx: rtrb::Consumer<f32>,
     rs: Option<Rs>,
     /// Frames per read at the device rate (20 ms).
     chunk: usize,
+}
+
+/// Our end of the ring the IOProc plays.
+struct PlayEnd {
+    tx: rtrb::Producer<f32>,
+    rs: Option<Rs>,
+}
+
+/// Where `regrab` leaves a reopened route's end for the thread that uses it.
+type Next<T> = Arc<Mutex<Option<T>>>;
+
+struct Cap {
+    end: CapEnd,
+    next: Next<CapEnd>,
     stats: Arc<Stats>,
     /// Said once that nothing arrives.
     told: bool,
@@ -395,7 +424,10 @@ impl Capture for Cap {
     fn read(&mut self) -> Result<Vec<f32>> {
         let t = std::time::Instant::now();
         loop {
-            while self.rx.slots() < 2 * self.chunk {
+            if let Some(end) = self.next.lock().unwrap().take() {
+                self.end = end;
+            }
+            while self.end.rx.slots() < 2 * self.end.chunk {
                 std::thread::sleep(Duration::from_millis(5));
                 if !self.told && self.since.elapsed() > Duration::from_secs(10) {
                     self.told = true;
@@ -423,11 +455,11 @@ impl Capture for Cap {
                 }
             }
             self.since = std::time::Instant::now();
-            let c = self.rx.read_chunk(2 * self.chunk)?;
+            let c = self.end.rx.read_chunk(2 * self.end.chunk)?;
             let (a, b) = c.as_slices();
             let v = [a, b].concat();
             c.commit_all();
-            let v = match &mut self.rs {
+            let v = match &mut self.end.rs {
                 Some(rs) => rs.push(&v)?,
                 None => v,
             };
@@ -439,27 +471,36 @@ impl Capture for Cap {
 }
 
 struct Play {
-    tx: rtrb::Producer<f32>,
-    rs: Option<Rs>,
+    end: PlayEnd,
+    next: Next<PlayEnd>,
 }
 
 impl Playback for Play {
     fn write(&mut self, x: &[f32]) -> Result<()> {
-        let y = match &mut self.rs {
-            Some(rs) => rs.push(x)?,
-            None => x.to_vec(),
-        };
-        let mut off = 0;
-        while off < y.len() {
-            let n = self.tx.slots().min(y.len() - off) & !1;
-            if n == 0 {
-                std::thread::sleep(Duration::from_millis(2));
-                continue;
+        'route: loop {
+            if let Some(end) = self.next.lock().unwrap().take() {
+                self.end = end;
             }
-            let c = self.tx.write_chunk_uninit(n)?;
-            off += c.fill_from_iter(y[off..off + n].iter().copied());
+            let y = match &mut self.end.rs {
+                Some(rs) => rs.push(x)?,
+                None => x.to_vec(),
+            };
+            let mut off = 0;
+            while off < y.len() {
+                let n = self.end.tx.slots().min(y.len() - off) & !1;
+                if n == 0 {
+                    // Full for good if the device stopped: go on in the next route.
+                    if self.next.lock().unwrap().is_some() {
+                        continue 'route;
+                    }
+                    std::thread::sleep(Duration::from_millis(2));
+                    continue;
+                }
+                let c = self.end.tx.write_chunk_uninit(n)?;
+                off += c.fill_from_iter(y[off..off + n].iter().copied());
+            }
+            return Ok(());
         }
-        Ok(())
     }
 }
 
@@ -471,6 +512,8 @@ struct Route {
     proc_id: AudioDeviceIOProcID,
     rt: *mut Rt,
     procs: Vec<AudioObjectID>,
+    /// The output device it plays to.
+    out: AudioObjectID,
 }
 
 // The raw parts are only touched again in `drop` and `retarget`, from one thread.
@@ -523,24 +566,22 @@ fn describe(procs: &[Process]) -> String {
     names.join(", ")
 }
 
-pub fn open(grab: &str, output: Option<String>, _name: &str, play_frames: usize) -> Result<Io> {
-    let out = output_device(output.as_deref())?;
-    let mut procs = find_processes(grab)?;
-    if procs.is_empty() {
-        eprintln!("stemflow: waiting for `{grab}` to open audio (start it, or press play)");
-        while procs.is_empty() {
-            std::thread::sleep(Duration::from_secs(1));
-            procs = find_processes(grab)?;
-        }
-    }
+struct Opened {
+    route: Route,
+    cap: CapEnd,
+    play: PlayEnd,
+    /// The output device's name and rate.
+    output: String,
+}
 
-    // Creating the first tap is where macOS asks for the recording permission, and
-    // it waits for the answer (on a headless Mac, for a long time).
-    eprintln!(
-        "stemflow: tapping {} (macOS may ask to allow audio recording)",
-        describe(&procs)
-    );
-    let desc = tap_description(&procs);
+/// Tap `procs` and start playing to `out`.
+fn build(
+    procs: &[Process],
+    out: &Device,
+    play_frames: usize,
+    stats: &Arc<Stats>,
+) -> Result<Opened> {
+    let desc = tap_description(procs);
     let tap_uuid = unsafe { desc.UUID() }.UUIDString().to_string();
     let mut tap: AudioObjectID = 0;
     check(
@@ -615,7 +656,6 @@ pub fn open(grab: &str, output: Option<String>, _name: &str, play_frames: usize)
     let dev_play = (play_frames as u64 * rate as u64 / SAMPLE_RATE as u64) as usize;
     let (cap_tx, cap_rx) = rtrb::RingBuffer::<f32>::new(2 * 2 * rate as usize); // 2 s
     let (play_tx, play_rx) = rtrb::RingBuffer::<f32>::new(2 * dev_play.max(64));
-    let stats = Arc::new(Stats::default());
     let rt = Box::into_raw(Box::new(Rt {
         cap: cap_tx,
         play: play_rx,
@@ -635,42 +675,136 @@ pub fn open(grab: &str, output: Option<String>, _name: &str, play_frames: usize)
             "starting the device",
         )
     });
-    let mut route = Route {
+    let route = Route {
         tap,
         tap_uuid,
         agg,
         proc_id,
         rt,
         procs: procs.iter().map(|p| p.id).collect(),
+        out: out.id,
     };
     started?; // dropping `route` tears down what was made
+    Ok(Opened {
+        route,
+        cap: CapEnd {
+            rx: cap_rx,
+            rs: Rs::new(rate, SAMPLE_RATE)?,
+            chunk: rate as usize / 50,
+        },
+        play: PlayEnd {
+            tx: play_tx,
+            rs: Rs::new(SAMPLE_RATE, rate)?,
+        },
+        output: format!("{} ({rate} Hz)", out.name),
+    })
+}
 
-    let stats_cap = stats.clone();
+pub fn open(grab: &str, output: Option<String>, _name: &str, play_frames: usize) -> Result<Io> {
+    let mut procs = find_processes(grab)?;
+    if procs.is_empty() {
+        eprintln!("stemflow: waiting for `{grab}` to open audio (start it, or press play)");
+        while procs.is_empty() {
+            std::thread::sleep(Duration::from_secs(1));
+            procs = find_processes(grab)?;
+        }
+    }
+
+    // Creating the first tap is where macOS asks for the recording permission, and
+    // it waits for the answer (on a headless Mac, for a long time).
+    eprintln!(
+        "stemflow: tapping {} (macOS may ask to allow audio recording)",
+        describe(&procs)
+    );
+    let stats = Arc::new(Stats::default());
+    let Opened {
+        route,
+        cap,
+        play,
+        output: shown_output,
+    } = build(
+        &procs,
+        &output_device(output.as_deref())?,
+        play_frames,
+        &stats,
+    )?;
+
     let shown = describe(&procs);
+    let (next_cap, next_play) = (Next::default(), Next::default());
+    let (cap_to, play_to) = (next_cap.clone(), next_play.clone());
+    let stats_cap = stats.clone();
     let needle = grab.to_string();
-    let (mut quiet, mut warned, mut dropped, mut under) = (0, false, 0u64, 0u64);
+    let mut route = Some(route); // None: it couldn't be reopened, try again
+    let mut watch = Watch::new();
+    let (mut calls, mut failed) = (0u64, false);
+    let (mut dropped, mut under) = (0u64, 0u64);
     let regrab = move || {
         let now = find_processes(&needle).unwrap_or_default();
+        let look = Look {
+            playing: now.iter().any(is_playing),
+            heard: f32::from_bits(stats.peak.swap(0, Ordering::Relaxed)) > 0.0,
+            sounding: stats.sounded.swap(false, Ordering::Relaxed),
+        };
+        let c = stats.callbacks.load(Ordering::Relaxed);
+        let ran = c != std::mem::replace(&mut calls, c);
+        let deaf = match watch.look(look) {
+            Verdict::Fine => false,
+            Verdict::Reopen { first } => {
+                if first {
+                    let why = if ran {
+                        "the tap hears only silence"
+                    } else {
+                        "the audio device has stopped"
+                    };
+                    eprintln!("stemflow: `{needle}` is playing but {why}; reopening");
+                }
+                true
+            }
+            Verdict::Back => {
+                eprintln!("stemflow: hearing `{needle}` again");
+                false
+            }
+            Verdict::Denied => {
+                eprintln!(
+                    "stemflow: `{needle}` is playing but the tap hears only silence. {}",
+                    permission_hint()
+                );
+                false
+            }
+        };
+        // The default output moved, or the device came back (as a new object). Without
+        // the one asked for, wait for it.
+        let out = output_device(output.as_deref()).ok();
+        let moved = match (&route, &out) {
+            (Some(r), Some(o)) => r.out != o.id,
+            _ => false,
+        };
+        if let Some(o) = out.filter(|_| (deaf || moved || route.is_none()) && !now.is_empty()) {
+            // The old one first: it holds the app muted, and the device.
+            drop(route.take());
+            match build(&now, &o, play_frames, &stats) {
+                Ok(new) => {
+                    if moved || failed {
+                        eprintln!("stemflow: now playing to {}", new.output);
+                    }
+                    failed = false;
+                    *cap_to.lock().unwrap() = Some(new.cap);
+                    *play_to.lock().unwrap() = Some(new.play);
+                    route = Some(new.route);
+                }
+                Err(e) if !failed => {
+                    failed = true;
+                    eprintln!("stemflow: couldn't reopen the audio route (trying on): {e:#}");
+                }
+                Err(_) => {}
+            }
+        }
         let ids: Vec<AudioObjectID> = now.iter().map(|p| p.id).collect();
-        if !ids.is_empty() && ids != route.procs {
-            match route.retarget(&now) {
+        if let Some(r) = route.as_mut().filter(|r| !ids.is_empty() && ids != r.procs) {
+            match r.retarget(&now) {
                 Ok(()) => eprintln!("stemflow: now tapping {}", describe(&now)),
                 Err(e) => eprintln!("stemflow: couldn't follow `{needle}`: {e:#}"),
             }
-        }
-        // Silence while the app says it's playing: no permission to record it.
-        let peak = f32::from_bits(stats.peak.swap(0, Ordering::Relaxed));
-        if peak == 0.0 && now.iter().any(is_playing) {
-            quiet += 1;
-        } else {
-            quiet = 0;
-        }
-        if quiet == 3 && !warned {
-            warned = true;
-            eprintln!(
-                "stemflow: `{needle}` is playing but the tap hears only silence. {}",
-                permission_hint()
-            );
         }
         let d = stats.dropped.load(Ordering::Relaxed);
         if d > dropped {
@@ -689,22 +823,21 @@ pub fn open(grab: &str, output: Option<String>, _name: &str, play_frames: usize)
 
     Ok(Io {
         capture: Box::new(Cap {
-            rx: cap_rx,
-            rs: Rs::new(rate, SAMPLE_RATE)?,
-            chunk: rate as usize / 50,
+            end: cap,
+            next: next_cap,
             stats: stats_cap,
             told: false,
             since: std::time::Instant::now(),
         }),
         playback: Box::new(Play {
-            tx: play_tx,
-            rs: Rs::new(SAMPLE_RATE, rate)?,
+            end: play,
+            next: next_play,
         }),
         regrab: Box::new(regrab),
         // The tap and the device are private to this process and go with it.
         cleanup: Box::new(|| {}),
         route: format!("tap on {shown}"),
-        output: format!("{} ({rate} Hz)", out.name),
+        output: shown_output,
         hint: None,
     })
 }

@@ -12,6 +12,8 @@ mod pulse;
 mod resample;
 #[cfg(windows)]
 pub mod wasapi;
+#[cfg(any(target_os = "macos", test))]
+mod watch;
 #[cfg(target_os = "macos")]
 use coreaudio as backend;
 #[cfg(target_os = "linux")]
