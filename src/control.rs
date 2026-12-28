@@ -633,7 +633,7 @@ mod tests {
         // "novocals" finds the vocals among the extras; the rest stay
         c.snap("novocals").unwrap();
         let g = c.all_gains();
-        assert_eq!((g.target, g.extras), (1.0, [0.0, 1.0, 1.0]));
+        assert_eq!((g.target, &g.extras[..3]), (1.0, &[0.0, 1.0, 1.0][..]));
         assert_eq!(c.describe(), "No vocals");
         c.snap("full").unwrap();
         c.set_stem_level(2, 0.0);
@@ -644,9 +644,12 @@ mod tests {
         c.set_stem_level(3, 0.0);
         assert_eq!(c.describe(), "Lead guitar solo");
         let g = c.all_gains();
-        assert_eq!((g.target, g.band, g.extras), (0.0, 0.0, [0.0, 1.0, 0.0]));
+        assert_eq!(
+            (g.target, g.band, &g.extras[..3]),
+            (0.0, 0.0, &[0.0, 1.0, 0.0][..])
+        );
         // a two-stem model leaves the unused extras silent
         c.set_extras(&["vocals"]);
-        assert_eq!(c.all_gains().extras[1..], [0.0, 0.0]);
+        assert_eq!(c.all_gains().extras[1..], [0.0; MAX_EXTRAS - 1]);
     }
 }

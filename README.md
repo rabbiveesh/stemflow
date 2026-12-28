@@ -142,6 +142,22 @@ head on SW's own last layers. Export and verify as for the guitar, e.g.
 
 For the phone, `android/tools/export_bsrofo_litert.py` takes the same `--finetune`.
 
+### Every instrument at once
+
+A model holds up to eight stems, which is every instrument: bass, vocals, drums, lead and
+rhythm guitar, piano lead and chords, and the rest. `--finetune` goes in once per fine-tune,
+and each adds its own retrained layers after the ones it shares with SW:
+
+```bash
+(cd tools && .venv/bin/python -I export_bsrofo.py ../models/ext/bsrofo ../models \
+  bass,vocals,drums,lead_guitar,rhythm_guitar,lead_piano,comp_piano,other \
+  --finetune <guitar heads.pt> --finetune <piano heads.pt>)
+```
+
+The Core ML and phone exporters take the same arguments. The menu calls it "every instrument";
+it runs when no smaller model has all the instruments you've split out. The loop buffer keeps
+every stem, so with this model it takes about 240 MB (130 MB with four stems).
+
 ### Beat click
 
 `stemflow live` can mix a click into what you hear on every beat (higher on bar 1), to judge the beat tracking that bar-snapped looping will build on. It needs `models/beats/beat_this_final0_1500.onnx`: Beat This! (CPJKU, MIT), exported by

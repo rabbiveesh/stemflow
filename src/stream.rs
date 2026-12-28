@@ -18,8 +18,9 @@ use anyhow::Result;
 /// Below this (-80 dBFS) the input counts as silence and the model isn't run.
 const SILENCE: f32 = 1e-4;
 
-/// Stems a model can play besides its target (bass + vocals + lead + rhythm guitar: 3).
-pub const MAX_EXTRAS: usize = 3;
+/// Stems a model can play besides its target. Every instrument at once is eight stems: bass,
+/// vocals, drums, both guitars, both piano parts and the rest.
+pub const MAX_EXTRAS: usize = 7;
 
 /// One hop of output, unmixed: the bass and everything else ("band" = mix - bass),
 /// each interleaved stereo. Levels are applied at playback, so a level change is
@@ -281,5 +282,16 @@ mod tests {
         for i in 0..(2 * n - d) {
             assert!((y[i + d] - x[i]).abs() < 1e-6, "mismatch at {i}");
         }
+    }
+
+    /// The Android app sizes its buffers by a copy of the number.
+    #[test]
+    fn android_has_the_same_limit() {
+        let kt = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/android/app/src/main/kotlin/org/stemflow/app/Native.kt"
+        );
+        let kt = std::fs::read_to_string(kt).unwrap();
+        assert!(kt.contains(&format!("const val MAX_EXTRAS = {MAX_EXTRAS}\n")));
     }
 }

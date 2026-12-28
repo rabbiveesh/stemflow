@@ -1880,7 +1880,7 @@ mod tests {
         assert_eq!((r.ch, r.data.len()), (CH_MIN, CH_MIN * 8));
         let three = vec![0.5f32; 4];
         r.push(&three, &three, &[&three, &three, &three]);
-        assert_eq!((r.ch, r.data.len()), (CH, CH * 8));
+        assert_eq!((r.ch, r.data.len()), (10, 10 * 8));
         let old = r.at(0);
         assert!((old[4] - 0.25).abs() < 1e-3 && old[6] == 0.0 && old[9] == 0.0);
         let new = r.at(2);

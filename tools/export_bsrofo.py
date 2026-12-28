@@ -12,7 +12,7 @@ graph runs on any chunk length (trained at 588800 samples = 13.35 s).
 
 Needs the MSST source checkout (tools/third_party/msst) for the model class and
 models/ext/bsrofo/{config.yaml,model.ckpt} (enerjazzer/BS-ROFO-SW-Fixed).
-Usage: .venv/bin/python -I export_bsrofo.py ../models/ext/bsrofo ../models [stem] [--finetune PT]
+Usage: .venv/bin/python -I export_bsrofo.py ../models/ext/bsrofo ../models [stem] [--finetune PT]...
 stem is one of the checkpoint's instruments (bass, drums, other, vocals, guitar,
 piano); it writes bsrofo_sw_<stem>.onnx and reference vectors to ref_bsrofo
 (bass) or ref_bsrofo_<stem>.
@@ -28,7 +28,8 @@ comp_piano (the chords). The trained head is the lead, or the comp when the chec
 comp_primary; the other stem is the whole instrument minus it. The whole is the fine-tune's own
 whole head when it has one ("whole"), else SW's stock head on SW's own last layers. They mix
 freely with SW's own (e.g. bass,lead_guitar): the trunk branches after SW's shared layers, so a
-fine-tune's stems cost its retrained layers, not a second model.
+fine-tune's stems cost its retrained layers, not a second model. Give --finetune once per
+fine-tune (one for the guitar, one for the piano) to have both in one graph, each its own branch.
 """ 
 import copy
 import os
@@ -72,10 +73,35 @@ def finetune_stems(ckpt):
     return {f"lead_{inst}": "lead", f"{REST.get(inst, 'rest')}_{inst}": "rest"}, sd
 
 
-def load(src_dir, stems, finetune=None):
-    """The checkpoint's BSRoformer and what each of `stems` is: ("sw", head index) for SW's own
-    heads, ("lead",) / ("rest",) for a fine-tune's (`finetune`: its .pt). Returns (m, spec), spec a
-    dict: outs (one per stem), ft (the fine-tune's tail and heads, or None)."""
+def finetunes(m, inst, ckpts):
+    """The fine-tunes in `ckpts` on top of SW `m`: their parts (`finetune_spec`), and what each
+    stem they add is, {name: ("ft", which one, "lead" or "rest")}."""
+    fts, names = [], {}
+    for path in ckpts:
+        new, sd = finetune_stems(path)
+        if clash := names.keys() & new.keys():
+            raise SystemExit(f"two fine-tunes for {sorted(clash)}: give one per instrument")
+        names |= {s: ("ft", len(fts), part) for s, part in new.items()}
+        fts.append(finetune_spec(m, inst, sd))
+    return fts, names
+
+
+def outputs(stems, inst, names):
+    """What each of `stems` is: ("sw", head index) for SW's own, else its entry in `names`."""
+    outs = []
+    for s in stems:
+        if s in names:
+            outs.append(names[s])
+        elif s in inst:
+            outs.append(("sw", inst.index(s)))
+        else:
+            raise SystemExit(f"no stem {s!r}: SW has {inst}" + (f", the fine-tunes {list(names)}" if names else ""))
+    return outs
+
+
+def load(src_dir, stems, ckpts=()):
+    """The checkpoint's BSRoformer and what to take from it. `ckpts`: fine-tunes' .pt files.
+    Returns (m, spec), spec a dict: outs (`outputs`, one per stem), fts (`finetunes`)."""
     cfg = yaml.load((src_dir / "config.yaml").read_text(), Loader=Loader)
     mcfg = dict(cfg["model"], flash_attn=False)
     assert (mcfg["stft_n_fft"], mcfg["stft_hop_length"], mcfg.get("stft_normalized")) == (N_FFT, HOP, False)
@@ -85,19 +111,8 @@ def load(src_dir, stems, finetune=None):
     m.load_state_dict(state.get("state_dict", state))
     assert not m.skip_connection and m.zero_dc
     inst = cfg["training"]["instruments"]
-    ft, names = None, {}
-    if finetune:
-        names, sd = finetune_stems(finetune)
-        ft = finetune_spec(m, inst, sd)
-    outs = []
-    for s in stems:
-        if s in names:
-            outs.append((names[s],))
-        elif s in inst:
-            outs.append(("sw", inst.index(s)))
-        else:
-            raise SystemExit(f"no stem {s!r}: SW has {inst}" + (f", the fine-tune {list(names)}" if names else ""))
-    return m, dict(outs=outs, ft=ft)
+    fts, names = finetunes(m, inst, ckpts)
+    return m, dict(outs=outputs(stems, inst, names), fts=fts)
 
 
 def finetune_spec(m, inst, sd):
@@ -145,25 +160,31 @@ def _layers(x, blocks):
     return x
 
 
+class Branch(torch.nn.Module):
+    """One fine-tune's parts of the graph (`finetune_spec`)."""
+
+    def __init__(self, ft, m):
+        super().__init__()
+        self.k, self.tail, self.trained, self.whole = ft["k"], ft["tail"], ft["trained"], ft["whole"]
+        self.primary = ft["primary"]
+        # without a whole head of its own: SW's stock one, which reads SW's own last layers
+        self.stock = m.mask_estimators[ft["stock"]] if ft["whole"] is None else None
+
+
 class Core(torch.nn.Module):
     """BSRoformer.forward between the STFT and the iSTFT, only the heads asked for.
 
-    With a fine-tune that retrained SW's last layers, the trunk branches: the shared layers run
-    once, SW's own last layers feed SW's heads, the retrained ones the fine-tune's (so bass and
-    lead_guitar in one graph cost 4 more layers, not a second model)."""
+    With fine-tunes that retrained SW's last layers, the trunk branches: the shared layers run
+    once, SW's own last layers feed SW's heads, each fine-tune's retrained ones its heads (so bass
+    and lead_guitar in one graph cost 4 more layers, not a second model)."""
 
     def __init__(self, m, spec):
         super().__init__()
-        self.m, self.outs, ft = m, spec["outs"], spec["ft"]
+        self.m, self.outs = m, spec["outs"]
         self.sw_heads = torch.nn.ModuleList(m.mask_estimators[o[1]] for o in self.outs if o[0] == "sw")
-        self.k = ft["k"] if ft else 0
-        self.ft_tail = ft["tail"] if ft and ft["tail"] is not None else None
-        self.ft_trained = ft["trained"] if ft else None
-        self.ft_whole = ft["whole"] if ft else None
-        self.ft_primary = ft["primary"] if ft else None
-        uses_ft = ft is not None and any(o[0] != "sw" for o in self.outs)
-        # the whole instrument from SW's stock head reads SW's own last layers
-        self.ft_stock = m.mask_estimators[ft["stock"]] if uses_ft and ft["whole"] is None else None
+        used = sorted({o[1] for o in self.outs if o[0] == "ft"})
+        self.fts = torch.nn.ModuleDict({str(j): Branch(spec["fts"][j], m) for j in used})
+        self.need_sw = len(self.sw_heads) > 0 or any(b.stock is not None or b.tail is None for b in self.fts.values())
 
     def forward(self, spec_in):
         m = self.m
@@ -172,13 +193,13 @@ class Core(torch.nn.Module):
         z = spec_in.reshape(1, 2, 2, F, T).permute(0, 3, 1, 4, 2).reshape(1, F * 2, T, 2)
         x = rearrange(z, "b f t c -> b t (f c)")
         x = m.band_split(x)
-        n = len(m.layers) - self.k
-        x = _layers(x, m.layers[:n])
-        need_sw = any(o[0] == "sw" for o in self.outs) or self.ft_stock is not None
-        xs = m.final_norm(_layers(x, m.layers[n:])) if need_sw or self.ft_tail is None else None
-        xf = None
-        if self.ft_trained is not None and any(o[0] != "sw" for o in self.outs):
-            xf = self.ft_tail[-1](_layers(x, list(self.ft_tail[:-1]))) if self.ft_tail is not None else xs
+        # SW's layers as far as each branch shares them: {layers run: features}
+        n = len(m.layers)
+        at, done = {}, 0
+        for stop in sorted({n - b.k for b in self.fts.values() if b.tail is not None} | ({n} if self.need_sw else set())):
+            x = _layers(x, m.layers[done:stop])
+            at[stop], done = x, stop
+        xs = m.final_norm(at[n]) if self.need_sw else None
         dc = torch.ones(1, 1, F, 1)
         dc[:, :, 0] = 0
 
@@ -188,17 +209,15 @@ class Core(torch.nn.Module):
             im = z[..., 0] * mask[..., 1] + z[..., 1] * mask[..., 0]
             return torch.stack([re, im], -1).reshape(1, F, 2, T, 2).permute(0, 2, 4, 1, 3).reshape(1, 4, F, T) * dc
 
-        out, sw, ftout = [], iter(self.sw_heads), None
-        for o in self.outs:
-            if o[0] == "sw":
-                out.append(masked(next(sw), xs))
-                continue
-            if ftout is None:
-                trained = masked(self.ft_trained, xf)
-                whole = masked(self.ft_whole, xf) if self.ft_whole is not None else masked(self.ft_stock, xs)
-                other = whole - trained
-                ftout = {self.ft_primary: trained, ("rest" if self.ft_primary == "lead" else "lead"): other}
-            out.append(ftout[o[0]])
+        parts = {}
+        for j, b in self.fts.items():
+            xf = b.tail[-1](_layers(at[n - b.k], list(b.tail[:-1]))) if b.tail is not None else xs
+            trained = masked(b.trained, xf)
+            whole = masked(b.whole, xf) if b.whole is not None else masked(b.stock, xs)
+            parts[int(j), b.primary] = trained
+            parts[int(j), "rest" if b.primary == "lead" else "lead"] = whole - trained
+        sw = iter(self.sw_heads)
+        out = [masked(next(sw), xs) if o[0] == "sw" else parts[o[1], o[2]] for o in self.outs]
         return out[0] if len(out) == 1 else torch.cat(out, 1)
 
 
@@ -228,24 +247,30 @@ def test_mix(n, seed=0):
     return torch.from_numpy(np.stack([bass + chords + hats, 0.8 * bass + chords - hats]).astype(np.float32))[None]
 
 
-def args():
-    """(src dir, out dir, stems, fine-tune .pt or None) from argv: --finetune PATH anywhere."""
-    a = sys.argv[1:]
-    ft = None
-    if "--finetune" in a:
+def take_finetunes(a):
+    """Takes every --finetune PATH out of the arguments `a`: the paths."""
+    ckpts = []
+    while "--finetune" in a:
         i = a.index("--finetune")
-        ft = Path(a[i + 1])
+        ckpts.append(Path(a[i + 1]))
         del a[i:i + 2]
+    return ckpts
+
+
+def args():
+    """(src dir, out dir, stems, fine-tunes' .pt files, the rest) from argv."""
+    a = sys.argv[1:]
+    ckpts = take_finetunes(a)
     src_dir = Path(a[0] if a else "../models/ext/bsrofo")
     out_dir = Path(a[1] if len(a) > 1 else "../models")
     stems = (a[2] if len(a) > 2 else "bass").split(",")
-    return src_dir, out_dir, stems, ft, a[3:]
+    return src_dir, out_dir, stems, ckpts, a[3:]
 
 
 def main():
-    src_dir, out_dir, STEMS, FT, _ = args()
+    src_dir, out_dir, STEMS, FTS, _ = args()
     STEM = "+".join(STEMS)
-    m, spec = load(src_dir, STEMS, FT)
+    m, spec = load(src_dir, STEMS, FTS)
     core = Core(m, spec).eval()
     sw = [(k, o[1]) for k, o in enumerate(spec["outs"]) if o[0] == "sw"]
     EXPORT_N = 4 * 44100  # trace length; T stays dynamic

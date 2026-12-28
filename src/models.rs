@@ -86,6 +86,14 @@ impl Model {
     }
 }
 
+/// Whether `stems` leave no instrument out (a guitar or piano whole, or both its parts).
+fn every_instrument(stems: &[&str]) -> bool {
+    let has = |s: &str| stems.contains(&s);
+    ["bass", "vocals", "drums", "other"].into_iter().all(has)
+        && (has("guitar") || has("lead_guitar") && has("rhythm_guitar"))
+        && (has("piano") || has("lead_piano") && has("comp_piano"))
+}
+
 /// A Stem picker entry's label: "Bass", "Vocals (karaoke)", "Bass + vocals", ...
 /// Every UI shows these (from D-Bus `ModelInfo` or the socket's `models`), so the names
 /// live here only.
@@ -97,6 +105,9 @@ pub fn stem_key_label(key: &str) -> String {
             "other" => "Other (horns, strings…)".into(),
             s => cap(&stem_label(s)),
         };
+    }
+    if every_instrument(&parts) {
+        return "Every instrument".into();
     }
     cap(&parts
         .iter()
@@ -166,11 +177,13 @@ fn model(dir: &Path, rel: &Path) -> Option<Model> {
     let label = match (target, extras.is_empty()) {
         ("bass", true) => label,
         (t, _) => {
-            let all: Vec<String> = std::iter::once(t)
-                .chain(extras.iter().copied())
-                .map(stem_label)
-                .collect();
-            format!("{label} ({})", all.join(" + "))
+            let all: Vec<&str> = std::iter::once(t).chain(extras.iter().copied()).collect();
+            let names: Vec<String> = all.iter().map(|s| stem_label(s)).collect();
+            if every_instrument(&all) {
+                format!("{label} (every instrument)")
+            } else {
+                format!("{label} ({})", names.join(" + "))
+            }
         }
     };
     Some(Model {
@@ -339,6 +352,17 @@ mod tests {
         assert_eq!(stem_key_label("vocals"), "Vocals (karaoke)");
         assert_eq!(stem_key_label("lead_guitar"), "Lead guitar");
         assert_eq!(stem_key_label("bass+vocals"), "Bass + vocals");
+        // all of them in one
+        let e = "bsrofo_sw_bass+vocals+drums+lead_guitar+rhythm_guitar+lead_piano+comp_piano+other";
+        let e = model(d, Path::new(&format!("{e}.onnx"))).unwrap();
+        assert_eq!(
+            (e.label.as_str(), e.extras.len()),
+            (
+                "BS-RoFormer SW (every instrument)",
+                crate::stream::MAX_EXTRAS
+            )
+        );
+        assert_eq!(stem_key_label(&e.stem_key()), "Every instrument");
         // the phone's names for Demucs exports
         let m = find_name("ft2_vocals").unwrap();
         assert_eq!(

@@ -122,21 +122,26 @@ impl Mixer {
                 .copied()
                 .unwrap_or(0.0),
         };
+        // only what's heard: a model rarely has every extra
+        let on: Vec<usize> = (0..target.len())
+            .filter(|&j| self.g[j] != 0.0 || target[j] != 0.0)
+            .collect();
         let mut out = vec![0f32; 2 * block];
         for i in 0..block {
             let a = (i as f32 + 1.0) / block as f32; // ramp: no zipper noise
             for ch in 0..2 {
                 let k = 2 * i + ch;
-                out[k] = (0..target.len())
-                    .map(|j| (self.g[j] + (target[j] - self.g[j]) * a) * at(j, k))
+                out[k] = on
+                    .iter()
+                    .map(|&j| (self.g[j] + (target[j] - self.g[j]) * a) * at(j, k))
                     .sum();
             }
         }
         mono::fold_output(&mut out);
         let next_peak = (2 * block..bass.len()).fold(0f32, |m, k| {
             m.max(
-                (0..target.len())
-                    .map(|j| target[j] * at(j, k))
+                on.iter()
+                    .map(|&j| target[j] * at(j, k))
                     .sum::<f32>()
                     .abs(),
             )
@@ -410,7 +415,8 @@ pub extern "system" fn Java_org_stemflow_app_Native_mixerMix<'l>(
         } else {
             mix::control().all_gains()
         };
-        let mut gains = [g.target, g.band, 0.0, 0.0, 0.0];
+        let mut gains = [0.0; 2 + MAX_EXTRAS];
+        (gains[0], gains[1]) = (g.target, g.band);
         gains[2..].copy_from_slice(&g.extras);
         let o = m.mix(&b, &r, &ex, block, gains);
         env.set_float_array_region(&out, 0, &o)?;
