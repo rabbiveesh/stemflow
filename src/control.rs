@@ -89,6 +89,11 @@ pub struct Control {
     /// Latest model run time in microseconds, and how many runs overran the hop.
     pub compute_us: AtomicU64,
     pub overruns: AtomicU64,
+    /// Silences heard in the middle of the music (`crate::pace`): what "dropouts" are.
+    pub dropouts: AtomicU64,
+    /// Microseconds from the source to the speakers: measured as it plays, and before
+    /// that what it should come to.
+    lag_us: AtomicU64,
     /// Beat click (src/beats.rs): on/off, beats per bar (0 = auto), feel (0.5 half
     /// time, 1, 2 double time), and what the tracker last found ("" = nothing yet).
     click: AtomicBool,
@@ -119,6 +124,20 @@ impl Control {
         }
         Arc::new(c)
     }
+    /// Seconds from the source to the speakers.
+    pub fn lag(&self) -> f64 {
+        self.lag_us.load(Ordering::Relaxed) as f64 / 1e6
+    }
+
+    /// Re-announced when it has moved enough to show (0.1 s).
+    pub fn set_lag(&self, s: f64) {
+        let us = (s.max(0.0) * 1e6) as u64;
+        if self.lag_us.load(Ordering::Relaxed).abs_diff(us) >= 50_000 {
+            self.lag_us.store(us, Ordering::Relaxed);
+            self.touch();
+        }
+    }
+
     /// Something the UIs show changed (from another thread): re-announce it.
     pub fn touch(&self) {
         self.generation.fetch_add(1, Ordering::Relaxed);

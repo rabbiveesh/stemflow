@@ -63,7 +63,11 @@ removes the sink, which puts Spotify back on your normal output.
 | `--stereo-in` | off | `file`: feed the model real stereo instead of a mono fold; live: start new models on stereo input (see below) |
 | `--target STEM` | `bass` | the stem solo / full / remove act on: `vocals` (karaoke), `other`, `piano`, `lead_piano`, `comp_piano`, `guitar`, `lead_guitar`, `rhythm_guitar`, `drums` (`bsrofo` or `demucs`, and that stem's model file) |
 
-Latency is roughly lookahead + hop + 0.3 s of buffer, so about 2.8 s by default.
+Latency is about 3.5 s by default: lookahead (1.5) + two hops (2.0, as playback waits
+for a second one before it starts). Started in the middle of a song, the model's first
+run (0.3 s or so) comes on top, and the sound hardware always adds a little. The menu
+shows it as measured while playing (without the hardware's part), and counts as dropouts
+the silences you actually heard.
 Level changes are applied as audio leaves for the speakers, so they're heard within
 about 0.1 s. The last mix is remembered in `~/.local/state/stemflow/mix.json`.
 
