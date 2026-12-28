@@ -51,6 +51,9 @@ cargo build --release --features cuda
 Press play in Spotify. stemflow moves Spotify's stream into its sink, and Ctrl-C
 removes the sink, which puts Spotify back on your normal output.
 
+If the output disappears while it plays (your buds disconnect), stemflow pauses the music
+instead of carrying on through the speakers.
+
 | flag | default | |
 |---|---|---|
 | `--grab NAME` | `spotify` | which app's streams to capture (substring of the app name) |
@@ -260,7 +263,6 @@ cargo build --release -p stemflow -p stemflow-tray
 - `--grab` matches the bundle id or executable name (`spotify` catches Spotify's
   audio helper). `--output` takes a device name or UID.
 - Without `--output` it plays to the Mac's current output and follows it when it changes.
-  If that output disappears (your buds disconnect), it pauses the music instead.
   If the app plays but stemflow hears nothing for about 6 s (after a sleep, say), it
   reopens its route by itself and logs why.
 - Audio runs at the output device's rate (often 48 kHz) and is resampled to and from

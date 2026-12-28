@@ -67,8 +67,7 @@ pub fn open(grab: &str, output: Option<String>, name: &str) -> Result<Io> {
 const BLOCK: usize = SAMPLE_RATE as usize / 50;
 
 /// Times the device we play to went away (headphones disconnected). `live` pauses the
-/// music then, rather than carry on out loud on whatever output is next. Only the macOS
-/// route counts them so far.
+/// music then, rather than carry on out loud on whatever output is next.
 static OUTPUTS_GONE: AtomicU32 = AtomicU32::new(0);
 
 /// Pause the captured app each time the output goes away.
