@@ -138,6 +138,20 @@ impl FromStr for MixCommand {
     }
 }
 
+/// The instrument `s` is one of the parts of.
+fn part_of(s: &str) -> Option<&'static str> {
+    match s {
+        "lead_guitar" | "rhythm_guitar" => Some("guitar"),
+        "lead_piano" | "comp_piano" => Some("piano"),
+        _ => None,
+    }
+}
+
+/// One of them is part of the other, so no model splits both.
+fn overlap(a: &str, b: &str) -> bool {
+    part_of(a) == Some(b) || part_of(b) == Some(a)
+}
+
 /// The model to run for `want`: one that splits them all, with the fewest others
 /// (more stems cost more), then the one used last (`recent`), then the first listed.
 /// When none has them all, one with `must` and as many of the rest as there are.
@@ -354,6 +368,8 @@ impl Control {
             }
             return Ok(());
         }
+        // the whole guitar and its lead and rhythm are the same notes: one or the other
+        want.retain(|w| !overlap(w, s));
         want.push(s);
         // the running model has them all: its stem only has to come out of the band
         if !loading && self.stems().contains(&s) {
@@ -608,7 +624,7 @@ impl Control {
         let usable: Vec<&Model> = models.iter().filter(|m| self.usable(m)).collect();
         let rest = STEMS
             .into_iter()
-            .filter(|s| !out.contains(s))
+            .filter(|s| !out.contains(s) && !out.iter().any(|o| part_of(o) == Some(*s)))
             .filter(|s| self.stems().contains(s) || usable.iter().any(|m| m.stems().contains(s)))
             .map(|s| Rest {
                 id: s,
@@ -816,12 +832,13 @@ impl MixPanel {
 
 /// The small print: what's listened to, how far behind, whether the model keeps up, and
 /// how often the music broke off.
-pub fn info(ctl: &Control, app: &str, hop: f64) -> String {
+pub fn info(ctl: &Control, app: &str) -> String {
     let drops = ctl.dropouts.load(Ordering::Relaxed);
     let mut s = format!(
-        "{app} · {:.1} s behind · model {:.2} s of {hop:.1} s",
+        "{app} · {:.1} s behind · model {:.2} s of {:.1} s",
         ctl.lag(),
-        ctl.compute_us.load(Ordering::Relaxed) as f64 / 1e6
+        ctl.compute_us.load(Ordering::Relaxed) as f64 / 1e6,
+        ctl.hop()
     );
     if drops > 0 {
         let plural = if drops == 1 { "" } else { "s" };
@@ -875,7 +892,10 @@ mod tests {
 
     fn gains(c: &Control) -> Vec<f32> {
         let g = c.all_gains();
-        [g.target, g.band].into_iter().chain(g.extras).collect()
+        let mut v: Vec<f32> = [g.target, g.band].into_iter().chain(g.extras).collect();
+        assert!(v[1 + c.stems().len()..].iter().all(|g| *g == 0.0));
+        v.truncate(1 + c.stems().len());
+        v
     }
 
     #[test]
@@ -974,6 +994,43 @@ mod tests {
         let id = c.take_request().unwrap();
         c.switch_failed(&id, &anyhow::anyhow!("no memory"));
         assert_eq!(c.mix_panel(&all(), "").strips.len(), 2);
+    }
+
+    /// The one with every instrument: picked when nothing smaller has what's asked for, and
+    /// a whole instrument is never out along with its parts.
+    #[test]
+    fn everything_at_once() {
+        crate::bookmarks::use_test_state_dir();
+        let big =
+            "bsrofo_sw_bass+vocals+drums+lead_guitar+rhythm_guitar+lead_piano+comp_piano+other";
+        let mut have = all();
+        have.extend(models(&["bsrofo_sw_guitar", "bsrofo_sw_drums", big]));
+        let c = Control::new("bass", 1.0, 1.0);
+        c.set_model("bsrofo_sw_bass");
+        let go = |l: &str| c.mix_command(l, &have).unwrap();
+        go("split lead_guitar on");
+        assert_eq!(load(&c), "bsrofo_sw_bass+vocals+lead_guitar+rhythm_guitar");
+        go("split lead_piano on");
+        assert_eq!(load(&c), big);
+        assert_eq!(c.strips(), ["bass", "lead_guitar", "lead_piano", BAND]);
+        // from here every stem comes out at once
+        for s in ["vocals", "drums", "rhythm_guitar", "comp_piano", "other"] {
+            go(&format!("split {s} on"));
+            assert!(!c.switch_waiting(), "{s}");
+        }
+        assert_eq!((c.strips().len(), gains(&c)), (9, vec![1.0; 9]));
+        // nothing's left to split: not the whole guitar, whose parts are out
+        assert!(c.mix_panel(&have, "").rest.is_empty());
+        go("mute comp_piano on");
+        assert_eq!(c.describe(), "No piano chords");
+        // the whole one in place of its parts, which isn't losing them
+        let c = four();
+        c.mix_command("split bass off", &have).unwrap();
+        c.mix_command("split vocals off", &have).unwrap();
+        c.mix_command("split guitar on", &have).unwrap();
+        assert_eq!(load(&c), "bsrofo_sw_guitar");
+        assert_eq!(c.strips(), ["guitar", BAND]);
+        assert!(!c.mix_panel(&have, "").notice);
     }
 
     /// Of two models with the same stems, the one last used; none that can't keep up.
@@ -1110,7 +1167,8 @@ mod tests {
         }
         c.compute_us.store(330_000, Ordering::Relaxed);
         c.set_lag(3.6);
-        let info = &info(&c, "spotify", 1.0);
+        c.set_hop(1.0);
+        let info = &info(&c, "spotify");
         let scene = |st: &State, marks: &[crate::bookmarks::Bookmark], sync| {
             serde_json::json!({
                 "mix": c.mix_panel_with(&all(), info, Some(st.clone())),
@@ -1150,17 +1208,18 @@ mod tests {
     fn the_small_print_counts_silences() {
         let c = four();
         c.set_lag(3.62);
+        c.set_hop(1.0);
         c.overruns.store(7, Ordering::Relaxed);
         assert_eq!(
-            info(&c, "spotify", 1.0),
+            info(&c, "spotify"),
             "spotify · 3.6 s behind · model 0.00 s of 1.0 s"
         );
         assert!(!c.mix_panel(&all(), "").behind);
         c.dropouts.store(1, Ordering::Relaxed);
-        assert!(info(&c, "spotify", 1.0).ends_with(" · 1 dropout"));
+        assert!(info(&c, "spotify").ends_with(" · 1 dropout"));
         assert!(c.mix_panel(&all(), "").behind);
         c.dropouts.store(2, Ordering::Relaxed);
-        assert!(info(&c, "spotify", 1.0).ends_with(" · 2 dropouts"));
+        assert!(info(&c, "spotify").ends_with(" · 2 dropouts"));
     }
 
     /// The gear's settings and the loop's buttons, in every kind they come in.

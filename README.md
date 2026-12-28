@@ -54,7 +54,7 @@ removes the sink, which puts Spotify back on your normal output.
 | flag | default | |
 |---|---|---|
 | `--grab NAME` | `spotify` | which app's streams to capture (substring of the app name) |
-| `--hop S` | `1.0` | seconds of new audio per model run; compute must stay under this |
+| `--hop S` | `1.0` | seconds of new audio per model run; compute must stay under this. Live, a model that needs longer gets longer |
 | `--lookahead S` | `1.5` | future context per sample; more = cleaner but laggier |
 | `--balance B` | last used, else `-1` | one line: `-1` bass solo, `0` full mix, `1` no bass (play-along) |
 | `--bass P` / `--band P` | | set each level separately, in % of how loud it sounds (50 = half as loud) |
@@ -145,6 +145,24 @@ head on SW's own last layers. Export and verify as for the guitar, e.g.
 ```
 
 For the phone, `android/tools/export_bsrofo_litert.py` takes the same `--finetune`.
+
+### Every instrument at once
+
+A model holds up to eight stems, which is every instrument: bass, vocals, drums, lead and
+rhythm guitar, piano lead and chords, and the rest. `--finetune` goes in once per fine-tune,
+and each adds its own retrained layers after the ones it shares with SW:
+
+```bash
+(cd tools && .venv/bin/python -I export_bsrofo.py ../models/ext/bsrofo ../models \
+  bass,vocals,drums,lead_guitar,rhythm_guitar,lead_piano,comp_piano,other \
+  --finetune <guitar heads.pt> --finetune <piano heads.pt>)
+```
+
+The Core ML and phone exporters take the same arguments. The menu calls it "every instrument";
+it runs when no smaller model has all the instruments you've split out. On an RTX 4060 laptop a
+run takes 1.08 s (0.84 s for bass, vocals and the piano's two), so stemflow gives it 1.3 s of
+music at a time, for about 0.6 s more delay. The loop buffer keeps
+every stem, so with this model it takes about 240 MB (130 MB with four stems).
 
 ### Beat click
 

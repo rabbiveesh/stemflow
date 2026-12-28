@@ -21,7 +21,7 @@ object Native {
     @JvmStatic external fun engineHop(h: Long): Int
     @JvmStatic external fun engineDelay(h: Long): Int
     /** Stems a model can play besides its target (src/stream.rs MAX_EXTRAS). */
-    const val MAX_EXTRAS = 3
+    const val MAX_EXTRAS = 7
     /** One hop in; that hop's target, band and a multi-stem model's other stems out
      *  (`extras`: MAX_EXTRAS hops back to back). The model's seconds, 0 if it wasn't
      *  needed. Feed silence too: it brings out the end of what played before it. */
