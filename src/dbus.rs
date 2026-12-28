@@ -11,7 +11,6 @@ struct Service {
     ctl: Arc<Control>,
     models: PathBuf,
     app: String,
-    hop: f64,
 }
 
 impl Service {
@@ -188,9 +187,9 @@ impl Service {
     fn compute(&self) -> f64 {
         self.ctl.compute_us.load(Ordering::Relaxed) as f64 / 1e6
     }
-    #[zbus(property)]
+    #[zbus(property(emits_changed_signal = "false"))]
     fn hop(&self) -> f64 {
-        self.hop
+        self.ctl.hop()
     }
     #[zbus(property(emits_changed_signal = "false"))]
     fn overruns(&self) -> u64 {
@@ -317,7 +316,7 @@ impl Service {
     /// The mixer panel, as JSON (`crate::mixer`): what the extension's menu shows.
     /// Read it while showing it; any property's change may change it.
     fn mix_panel(&self) -> String {
-        let info = crate::mixer::info(&self.ctl, &self.app, self.hop);
+        let info = crate::mixer::info(&self.ctl, &self.app);
         self.ctl
             .mix_panel(&crate::models::scan(&self.models), &info)
             .json()
@@ -364,17 +363,11 @@ impl Service {
 
 /// Claim `org.stemflow.Control` on the session bus. Keep the returned connection
 /// alive for as long as the service should exist.
-pub fn serve(
-    ctl: Arc<Control>,
-    models: PathBuf,
-    app: &str,
-    hop: f64,
-) -> Result<zbus::blocking::Connection> {
+pub fn serve(ctl: Arc<Control>, models: PathBuf, app: &str) -> Result<zbus::blocking::Connection> {
     let svc = Service {
         ctl: ctl.clone(),
         models,
         app: app.to_string(),
-        hop,
     };
     let conn = zbus::blocking::connection::Builder::session()?
         .name("org.stemflow.Control")?

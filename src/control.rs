@@ -94,6 +94,8 @@ pub struct Control {
     /// Microseconds from the source to the speakers: measured as it plays, and before
     /// that what it should come to.
     lag_us: AtomicU64,
+    /// Milliseconds of new audio per run of the model running (`stream::hop_for`).
+    hop_ms: AtomicU64,
     /// Beat click (src/beats.rs): on/off, beats per bar (0 = auto), feel (0.5 half
     /// time, 1, 2 double time), and what the tracker last found ("" = nothing yet).
     click: AtomicBool,
@@ -127,6 +129,16 @@ impl Control {
     /// Seconds from the source to the speakers.
     pub fn lag(&self) -> f64 {
         self.lag_us.load(Ordering::Relaxed) as f64 / 1e6
+    }
+
+    /// Seconds of new audio per model run.
+    pub fn hop(&self) -> f64 {
+        self.hop_ms.load(Ordering::Relaxed) as f64 / 1e3
+    }
+
+    pub fn set_hop(&self, s: f32) {
+        self.hop_ms
+            .store((s * 1e3).round() as u64, Ordering::Relaxed);
     }
 
     /// Re-announced when it has moved enough to show (0.1 s).

@@ -832,12 +832,13 @@ impl MixPanel {
 
 /// The small print: what's listened to, how far behind, whether the model keeps up, and
 /// how often the music broke off.
-pub fn info(ctl: &Control, app: &str, hop: f64) -> String {
+pub fn info(ctl: &Control, app: &str) -> String {
     let drops = ctl.dropouts.load(Ordering::Relaxed);
     let mut s = format!(
-        "{app} · {:.1} s behind · model {:.2} s of {hop:.1} s",
+        "{app} · {:.1} s behind · model {:.2} s of {:.1} s",
         ctl.lag(),
-        ctl.compute_us.load(Ordering::Relaxed) as f64 / 1e6
+        ctl.compute_us.load(Ordering::Relaxed) as f64 / 1e6,
+        ctl.hop()
     );
     if drops > 0 {
         let plural = if drops == 1 { "" } else { "s" };
@@ -1166,7 +1167,8 @@ mod tests {
         }
         c.compute_us.store(330_000, Ordering::Relaxed);
         c.set_lag(3.6);
-        let info = &info(&c, "spotify", 1.0);
+        c.set_hop(1.0);
+        let info = &info(&c, "spotify");
         let scene = |st: &State, marks: &[crate::bookmarks::Bookmark], sync| {
             serde_json::json!({
                 "mix": c.mix_panel_with(&all(), info, Some(st.clone())),
@@ -1208,15 +1210,15 @@ mod tests {
         c.set_lag(3.62);
         c.overruns.store(7, Ordering::Relaxed);
         assert_eq!(
-            info(&c, "spotify", 1.0),
+            info(&c, "spotify"),
             "spotify · 3.6 s behind · model 0.00 s of 1.0 s"
         );
         assert!(!c.mix_panel(&all(), "").behind);
         c.dropouts.store(1, Ordering::Relaxed);
-        assert!(info(&c, "spotify", 1.0).ends_with(" · 1 dropout"));
+        assert!(info(&c, "spotify").ends_with(" · 1 dropout"));
         assert!(c.mix_panel(&all(), "").behind);
         c.dropouts.store(2, Ordering::Relaxed);
-        assert!(info(&c, "spotify", 1.0).ends_with(" · 2 dropouts"));
+        assert!(info(&c, "spotify").ends_with(" · 2 dropouts"));
     }
 
     /// The gear's settings and the loop's buttons, in every kind they come in.
@@ -1261,6 +1263,7 @@ mod tests {
         assert_eq!(c.strips(), ["bass", BAND]);
 
         let d = Control::new("bass", 1.0, 0.0);
+        c.set_hop(1.0);
         d.start(&all()[3]);
         assert_eq!(
             d.stems(),

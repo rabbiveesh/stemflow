@@ -23,6 +23,18 @@ const SILENCE: f32 = 1e-4;
 /// vocals, drums, both guitars, both piano parts and the rest.
 pub const MAX_EXTRAS: usize = 7;
 
+/// Seconds of audio to give a model whose run takes `run` seconds: `least`, or enough more
+/// that runs fit with some room, in steps of 0.1 s. Never over `most` (what the window
+/// holds besides the lookahead); a run that doesn't fit in that can't keep up anyway.
+pub fn hop_for(run: f32, least: f32, most: f32) -> f32 {
+    let need = (run * 1.15 * 10.0).ceil() / 10.0;
+    if need <= least || run >= most {
+        least
+    } else {
+        need.min(most)
+    }
+}
+
 /// One hop of output, unmixed: the bass and everything else ("band" = mix - bass),
 /// each interleaved stereo. Levels are applied at playback, so a level change is
 /// heard right away instead of after the model's lookahead and buffers.
@@ -315,6 +327,16 @@ mod tests {
         for i in 0..(2 * n - d) {
             assert!((y[i + d] - x[i]).abs() < 1e-6, "mismatch at {i}");
         }
+    }
+
+    /// The models timed on an RTX 4060 (3 s window, 1.5 s of lookahead).
+    #[test]
+    fn the_hop_fits_the_run() {
+        assert_eq!(hop_for(0.844, 1.0, 1.5), 1.0); // bass, vocals and the piano's two
+        assert_eq!(hop_for(1.08, 1.0, 1.5), 1.3); // every instrument
+        assert_eq!(hop_for(1.4, 1.0, 1.5), 1.5); // all there's room for
+        assert_eq!(hop_for(2.1, 1.0, 1.5), 1.0); // on a CPU: no hop would do
+        assert_eq!(hop_for(1.08, 2.0, 1.5), 2.0); // as asked (`wrap_hop` refuses it)
     }
 
     /// The Android app sizes its buffers by a copy of the number.

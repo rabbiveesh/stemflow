@@ -24,7 +24,7 @@ use crate::model::{Separator, SAMPLE_RATE};
 use crate::pace::Pace;
 use crate::stream::{Stems, Streamer};
 use anyhow::Result;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 
@@ -206,7 +206,7 @@ fn run(
         output,
         hint,
     } = io;
-    let hop = st.as_ref().unwrap().hop;
+    let mut hop = st.as_ref().unwrap().hop; // the running model's
     let block = BLOCK;
     eprintln!(
         "stemflow: {route} -> {} -> {output}; latency ≈ {:.1}s (Ctrl-C to stop)",
@@ -241,7 +241,9 @@ fn run(
     let (pbeats, pdelay) = (beats.clone(), delay.clone());
     let pctl = ctl.clone();
     let pdeck = deck.clone();
-    let refill = refill(hop, slack);
+    // follows the hop when the model is switched
+    let wait = Arc::new(AtomicUsize::new(refill(hop, slack)));
+    let pwait = wait.clone();
     let player = std::thread::spawn(move || -> Result<()> {
         use mpsc::{RecvTimeoutError, TryRecvError};
         // bass, band and the extra stems (all zero past the model's)
@@ -352,7 +354,7 @@ fn run(
                 d.set_heard(at - DEVICE_LAG as i64);
             } else {
                 if buffering {
-                    if avail < refill {
+                    if avail < pwait.load(Ordering::Relaxed) {
                         continue;
                     }
                     buffering = false;
@@ -397,7 +399,7 @@ fn run(
         }
     });
 
-    let hop_s = hop as f32 / SAMPLE_RATE as f32;
+    let mut hop_s = hop as f32 / SAMPLE_RATE as f32;
     let mut pending: Vec<f32> = Vec::new();
     let mut last_grab = Instant::now();
     let mut out_frames = 0i64; // stem frames sent to the player: the buffer's frames
@@ -425,6 +427,11 @@ fn run(
                     load(&prev)?.0
                 }
             });
+            // It may need longer hops than the last one, or do with shorter.
+            hop = st.as_ref().unwrap().hop;
+            hop_s = hop as f32 / SAMPLE_RATE as f32;
+            wait.store(refill(hop, slack), Ordering::Relaxed);
+            ctl.set_hop(hop_s);
             // A loop that's playing is heard in the new model's stems too.
             if let (Some(d), Some(s)) = (&deck, st.as_mut()) {
                 match crate::looper::restem(&d.looper, s, true) {
@@ -754,9 +761,32 @@ mod live_tests {
         }
     }
 
+    /// The mix as "bass"; runs take so many ms.
+    struct Steady(u64);
+    impl Separator for Steady {
+        fn window_len(&self) -> usize {
+            SAMPLE_RATE as usize
+        }
+        fn separate(&mut self, mix: &[f32]) -> Result<Vec<f32>> {
+            std::thread::sleep(Duration::from_millis(self.0));
+            Ok(mix.to_vec())
+        }
+    }
+
     /// Seconds of sound the listener got, when each source frame was heard (seconds
     /// after it played; frames are told apart by their level), and the controls.
     fn listen(secs: f64, sounds: impl Fn(f64) -> bool, slow: (usize, u64)) -> Run {
+        listen_switching(secs, sounds, slow, None)
+    }
+
+    /// ...asking for another model at `switch.0` seconds, whose runs take 0.25 s and
+    /// whose hop is `switch.1`.
+    fn listen_switching(
+        secs: f64,
+        sounds: impl Fn(f64) -> bool,
+        slow: (usize, u64),
+        switch: Option<(f64, usize)>,
+    ) -> Run {
         let n = (secs * RATE) as usize;
         // a slow ramp: the level says which frame it is
         let level = |k: usize| 0.1 + 0.8 * k as f32 / n as f32;
@@ -787,8 +817,17 @@ mod live_tests {
         let sep: Box<dyn Separator + Send> = Box::new(Slow { runs: 0, slow });
         let st = Streamer::new(sep, HOP, AHEAD, HOP / 10);
         let running = Arc::new(AtomicBool::new(true));
+        if let Some((at, _)) = switch {
+            let c = ctl.clone();
+            std::thread::spawn(move || {
+                wait_until(t0 + Duration::from_secs_f64(at));
+                c.request_model("big", "Big");
+            });
+        }
         run(io, running, st, ctl.clone(), None, None, 0.06, |_| {
-            anyhow::bail!("no other model")
+            let (_, hop) = switch.ok_or_else(|| anyhow::anyhow!("no other model"))?;
+            let sep: Box<dyn Separator + Send> = Box::new(Steady(250));
+            Ok((Streamer::new(sep, hop, AHEAD, HOP / 10), "bass", Vec::new()))
         })
         .unwrap();
         std::thread::sleep(Duration::from_millis(600)); // the player's own queue
@@ -825,6 +864,26 @@ mod live_tests {
         }
         assert!((r.ctl.lag() - want).abs() < 0.06, "shown: {}", r.ctl.lag());
         assert_eq!(r.ctl.dropouts.load(Ordering::Relaxed), 0);
+    }
+
+    /// A model too slow for the first one's hop, switched to while playing: with its own
+    /// hop it keeps up.
+    #[test]
+    fn a_bigger_model_takes_longer_hops() {
+        let hop = HOP * 7 / 4; // 0.35 s
+        let r = listen_switching(4.5, |_| true, (0, 0), Some((1.0, hop)));
+        assert!((r.ctl.hop() - 0.35).abs() < 1e-3, "{}", r.ctl.hop());
+        assert_eq!(r.ctl.overruns.load(Ordering::Relaxed), 0);
+        // at most the gap of the switch itself, and then a steady delay
+        assert!(r.ctl.dropouts.load(Ordering::Relaxed) <= 1);
+        let late: Vec<f64> = r.lags.iter().filter(|l| l.0 > 2.5).map(|l| l.1).collect();
+        let (min, max) = late
+            .iter()
+            .fold((f64::MAX, 0f64), |(a, b), l| (a.min(*l), b.max(*l)));
+        assert!(
+            late.len() > RATE as usize && max - min < 0.06,
+            "{min} {max}"
+        );
     }
 
     #[test]

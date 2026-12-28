@@ -75,7 +75,6 @@ pub fn path() -> Option<PathBuf> {
 pub struct Info {
     pub models: PathBuf,
     pub app: String,
-    pub hop: f64,
     /// Whether the beat tracker loaded (the click needs it).
     pub beats: bool,
 }
@@ -135,7 +134,7 @@ fn handle(conn: UnixStream, ctl: &Control, info: &Info) -> Result<()> {
         }
         // `mix panel`: the mixer, instead of the state
         if line.trim() == "mix panel" {
-            let small = crate::mixer::info(ctl, &info.app, info.hop);
+            let small = crate::mixer::info(ctl, &info.app);
             let models = crate::models::scan(&info.models);
             out.write_all(ctl.mix_panel(&models, &small).json().as_bytes())?;
             out.write_all(b"\n")?;
@@ -294,7 +293,7 @@ fn state(ctl: &Control, info: &Info, err: Option<&str>) -> String {
         format!("\"status\":{}", js(&ctl.status())),
         format!("\"app\":{}", js(&info.app)),
         format!("\"latency\":{}", ctl.lag()),
-        format!("\"hop\":{}", info.hop),
+        format!("\"hop\":{}", ctl.hop()),
         format!(
             "\"compute\":{}",
             ctl.compute_us.load(Ordering::Relaxed) as f64 / 1e6
@@ -323,7 +322,6 @@ mod tests {
         Info {
             models: PathBuf::from("/nonexistent"),
             app: "spotify".into(),
-            hop: 1.0,
             beats: false,
         }
     }
