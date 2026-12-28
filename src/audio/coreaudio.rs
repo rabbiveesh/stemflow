@@ -11,7 +11,8 @@
 //! The route doesn't outlive everything that happens in a long pause (the Mac sleeps, the
 //! buds go and come back), so `regrab` reopens it: on another output device when the
 //! default changes, and whenever the app plays but nothing is heard (`super::watch`).
-//! `Cap` and `Play` carry on with the new route's rings.
+//! `Cap` and `Play` carry on with the new route's rings. An output that goes away (the
+//! buds, not a switch to another) also pauses the music: `Lost`.
 //!
 //! Recording another app's audio needs the "System Audio Recording" permission,
 //! which macOS gives to the app stemflow was started from (Terminal, iTerm, ...;
@@ -477,29 +478,54 @@ struct Play {
 
 impl Playback for Play {
     fn write(&mut self, x: &[f32]) -> Result<()> {
-        'route: loop {
-            if let Some(end) = self.next.lock().unwrap().take() {
-                self.end = end;
-            }
-            let y = match &mut self.end.rs {
-                Some(rs) => rs.push(x)?,
-                None => x.to_vec(),
-            };
-            let mut off = 0;
-            while off < y.len() {
-                let n = self.end.tx.slots().min(y.len() - off) & !1;
-                if n == 0 {
-                    // Full for good if the device stopped: go on in the next route.
-                    if self.next.lock().unwrap().is_some() {
-                        continue 'route;
-                    }
-                    std::thread::sleep(Duration::from_millis(2));
-                    continue;
+        if let Some(end) = self.next.lock().unwrap().take() {
+            self.end = end;
+        }
+        let y = match &mut self.end.rs {
+            Some(rs) => rs.push(x)?,
+            None => x.to_vec(),
+        };
+        let mut off = 0;
+        while off < y.len() {
+            let n = self.end.tx.slots().min(y.len() - off) & !1;
+            if n == 0 {
+                // Full for good if the device stopped. The next route starts with the
+                // next block: this one was for the old device.
+                if self.next.lock().unwrap().is_some() {
+                    return Ok(());
                 }
-                let c = self.end.tx.write_chunk_uninit(n)?;
-                off += c.fill_from_iter(y[off..off + n].iter().copied());
+                std::thread::sleep(Duration::from_millis(2));
+                continue;
             }
-            return Ok(());
+            let c = self.end.tx.write_chunk_uninit(n)?;
+            off += c.fill_from_iter(y[off..off + n].iter().copied());
+        }
+        Ok(())
+    }
+}
+
+/// Counts the output device going away in `OUTPUTS_GONE`, once each time.
+struct Lost {
+    /// The device we play to; 0 once it's gone.
+    out: AtomicU32,
+}
+
+impl Lost {
+    fn check(&self) {
+        let out = self.out.load(Ordering::Relaxed);
+        if out == 0 {
+            return;
+        }
+        let Ok(devices) = get_ids(SYSTEM, kAudioHardwarePropertyDevices) else {
+            return;
+        };
+        if !devices.contains(&out)
+            && self
+                .out
+                .compare_exchange(out, 0, Ordering::Relaxed, Ordering::Relaxed)
+                .is_ok()
+        {
+            super::OUTPUTS_GONE.fetch_add(1, Ordering::Relaxed);
         }
     }
 }
@@ -734,6 +760,15 @@ pub fn open(grab: &str, output: Option<String>, _name: &str, play_frames: usize)
     let (cap_to, play_to) = (next_cap.clone(), next_play.clone());
     let stats_cap = stats.clone();
     let needle = grab.to_string();
+    let lost = Arc::new(Lost {
+        out: AtomicU32::new(route.out),
+    });
+    // Sooner than `regrab` looks: with the device gone the app isn't muted any more.
+    let l = lost.clone();
+    std::thread::spawn(move || loop {
+        std::thread::sleep(Duration::from_millis(200));
+        l.check();
+    });
     let mut route = Some(route); // None: it couldn't be reopened, try again
     let mut watch = Watch::new();
     let (mut calls, mut failed) = (0u64, false);
@@ -780,7 +815,8 @@ pub fn open(grab: &str, output: Option<String>, _name: &str, play_frames: usize)
             _ => false,
         };
         if let Some(o) = out.filter(|_| (deaf || moved || route.is_none()) && !now.is_empty()) {
-            // The old one first: it holds the app muted, and the device.
+            lost.check(); // before anything can play on the next one
+                          // The old one first: it holds the app muted, and the device.
             drop(route.take());
             match build(&now, &o, play_frames, &stats) {
                 Ok(new) => {
@@ -790,6 +826,7 @@ pub fn open(grab: &str, output: Option<String>, _name: &str, play_frames: usize)
                     failed = false;
                     *cap_to.lock().unwrap() = Some(new.cap);
                     *play_to.lock().unwrap() = Some(new.play);
+                    lost.out.store(new.route.out, Ordering::Relaxed);
                     route = Some(new.route);
                 }
                 Err(e) if !failed => {

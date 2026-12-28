@@ -25,7 +25,7 @@ use crate::control::{Control, Gains, MAX_EXTRAS};
 use crate::model::{Separator, SAMPLE_RATE};
 use crate::stream::{Stems, Streamer};
 use anyhow::Result;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{mpsc, Arc};
 use std::time::Instant;
 
@@ -65,6 +65,30 @@ pub fn open(grab: &str, output: Option<String>, name: &str) -> Result<Io> {
 
 /// The player's block: 20 ms.
 const BLOCK: usize = SAMPLE_RATE as usize / 50;
+
+/// Times the device we play to went away (headphones disconnected). `live` pauses the
+/// music then, rather than carry on out loud on whatever output is next. Only the macOS
+/// route counts them so far.
+static OUTPUTS_GONE: AtomicU32 = AtomicU32::new(0);
+
+/// Pause the captured app each time the output goes away.
+fn pause_when_output_goes(deck: Option<Arc<crate::loopdeck::Deck>>, grab: &str) {
+    let grab = grab.to_string();
+    let mut seen = OUTPUTS_GONE.load(Ordering::Relaxed);
+    std::thread::spawn(move || loop {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        let n = OUTPUTS_GONE.load(Ordering::Relaxed);
+        if n != std::mem::replace(&mut seen, n) {
+            eprintln!("stemflow: the output device went away: pausing");
+            match &deck {
+                Some(d) => d.output_gone(),
+                None => {
+                    crate::source::for_app(&grab).pause();
+                }
+            }
+        }
+    });
+}
 
 static BEFORE_EXIT: std::sync::OnceLock<Box<dyn Fn() + Send + Sync>> = std::sync::OnceLock::new();
 
@@ -175,6 +199,8 @@ pub fn live(
         eprintln!("  {h}");
     }
 
+    pause_when_output_goes(deck.clone(), grab);
+
     // capture -> worker -> playback, each on its own thread.
     let (tx_in, rx_in) = mpsc::channel::<Vec<f32>>();
     // stems, and whether they are the plain mix (stems only when looping)
@@ -211,6 +237,7 @@ pub fn live(
         let mut g = pctl.all_gains();
         let mut out = vec![0f32; 2 * block];
         let mut lim = Limiter::new();
+        let mut hush = Hush::new(OUTPUTS_GONE.load(Ordering::Relaxed), Instant::now());
         let mut played = 0i64; // stem frames played: input frame (played - delay)
                                // a loop block plus the limiter's lookahead, and its click
         let (mut lb, mut lr, mut lc) = (
@@ -332,7 +359,15 @@ pub fn live(
             g = target;
             // (folding can only lower the peak: after the limiter is fine)
             crate::mono::fold_output(&mut out);
+            let sounds = hush.apply(
+                OUTPUTS_GONE.load(Ordering::Relaxed),
+                &mut out,
+                Instant::now(),
+            );
             playback.write(&out)?;
+            if sounds {
+                hush.sounded(Instant::now()); // (a write can wait long for a device)
+            }
         }
     });
 
@@ -588,6 +623,101 @@ impl Limiter {
             }
         }
         self.g = target;
+    }
+}
+
+/// After the output went away: silence in place of the seconds of music still on their
+/// way through the separator, so they don't come out of the next output while the app
+/// pauses. Ends once they are out and it's quiet, or after `MOST` for an app that can't
+/// be paused.
+struct Hush {
+    /// `OUTPUTS_GONE` as last seen.
+    seen: u32,
+    /// Blocks hushed so far, while hushing.
+    on: Option<usize>,
+    /// When something last sounded (before hushing).
+    last: Instant,
+}
+
+impl Hush {
+    /// More than the separator's delay and the buffers (blocks of 20 ms).
+    const LEAST: usize = 6 * 50;
+    const MOST: usize = 12 * 50;
+
+    fn new(seen: u32, now: Instant) -> Self {
+        Hush {
+            seen,
+            on: None,
+            last: now,
+        }
+    }
+
+    /// Silence `out` if it has to be; whether there was sound in it.
+    fn apply(&mut self, gone: u32, out: &mut [f32], now: Instant) -> bool {
+        let sounds = out.iter().any(|x| x.abs() > 1e-4);
+        if gone != std::mem::replace(&mut self.seen, gone) {
+            // quiet for as long already (paused long ago): nothing is on its way
+            let quiet = now.duration_since(self.last).as_secs_f32() * 50.0;
+            self.on = (sounds || quiet < Self::LEAST as f32).then_some(0);
+        }
+        if let Some(n) = &mut self.on {
+            *n += 1;
+            if *n > Self::MOST || (*n > Self::LEAST && !sounds) {
+                self.on = None;
+            } else {
+                out.fill(0.0);
+            }
+        }
+        sounds
+    }
+
+    fn sounded(&mut self, now: Instant) {
+        self.last = now;
+    }
+}
+
+#[cfg(test)]
+mod hush_tests {
+    use super::*;
+
+    /// The seconds at which something is heard, the output going away at 10 s and
+    /// `music` saying when there's music to play.
+    fn heard(secs: usize, music: impl Fn(f32) -> bool) -> Vec<f32> {
+        let t0 = Instant::now();
+        let mut h = Hush::new(0, t0);
+        let mut v = Vec::new();
+        for b in 0..secs * 50 {
+            let s = b as f32 / 50.0;
+            let now = t0 + std::time::Duration::from_secs_f32(s);
+            let mut out = [if music(s) { 0.5 } else { 0.0 }; 8];
+            if h.apply((s >= 10.0) as u32, &mut out, now) {
+                h.sounded(now);
+            }
+            if out[0] != 0.0 {
+                v.push(s);
+            }
+        }
+        v
+    }
+
+    #[test]
+    fn what_was_on_its_way_isnt_heard() {
+        // 4 s still come out; played again at 20 s
+        let v = heard(30, |s| s < 14.0 || s >= 20.0);
+        assert!(v.iter().all(|s| *s < 10.0 || *s >= 20.0));
+        assert!(v.contains(&9.98) && v.contains(&20.0));
+    }
+
+    #[test]
+    fn music_started_after_a_long_pause_is_heard_from_its_start() {
+        let v = heard(30, |s| s < 2.0 || s >= 10.5);
+        assert!(v.contains(&10.5), "{:?}", &v[90..110]);
+    }
+
+    #[test]
+    fn an_app_that_wont_pause_comes_back() {
+        let v = heard(30, |_| true);
+        assert!(!v.contains(&21.9) && v.contains(&22.1));
     }
 }
 
