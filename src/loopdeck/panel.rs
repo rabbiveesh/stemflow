@@ -229,7 +229,7 @@ const FEELS: [(f32, &str); 3] = [(1.0, "As heard"), (0.5, "½×"), (2.0, "2×")]
 /// Rows that are settings rather than about the loop playing: the desktop UIs show
 /// them behind the mixer's gear (`crate::mixer`), not in the loop window.
 #[allow(dead_code)] // the Android core places its own
-pub const SETUP_ROWS: [&str; 2] = ["stems_only", "mono"];
+pub const SETUP_ROWS: [&str; 1] = ["stems_only"];
 
 /// The panel for state `l`, with the beat options `meter` and `feel` and the saved
 /// loops `marks`, shared with other devices as `sync` says.
@@ -609,16 +609,6 @@ pub fn build(l: &State, meter: u32, feel: f32, marks: &[Bookmark], sync: &sync::
             tip: s("Hear the plain mix and save power; a loop is separated when you make it"),
         }],
     );
-    // For the model playing (each remembers its own): mono input can bring out
-    // panned bass; mono output cancels a hard-panned echo of what was removed.
-    row(
-        "mono",
-        false,
-        vec![
-            toggle("Mono input", l.mono_in, "mono_in"),
-            toggle("Mono output", l.mono_out, "mono_out"),
-        ],
-    );
     Panel { rows }
 }
 
@@ -861,8 +851,6 @@ pub mod demo {
                 semis: -2.0,
                 click: true,
                 stems_only: true,
-                mono_in: true,
-                mono_out: true,
                 status: s("The song starts there: the loop can't start any earlier"),
                 ..looping
             },

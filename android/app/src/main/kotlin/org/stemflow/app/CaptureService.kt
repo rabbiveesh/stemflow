@@ -340,7 +340,6 @@ class CaptureService : Service() {
 
     /** Load `m` if it isn't the loaded model: null, or why that failed. */
     private fun load(m: Models.Model): String? {
-        Models.applyMono(this, m)
         if (engine != 0L && engineModel == m.file.path) return null
         status = "Loading ${m.label}…"
         Log.i(TAG, status)

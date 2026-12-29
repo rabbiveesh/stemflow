@@ -20,7 +20,7 @@ mod stream;
 
 use anyhow::{bail, Context, Result};
 use clap::Parser;
-use model::{Device, HtDemucs, MonoFold, Separator, SAMPLE_RATE};
+use model::{Device, HtDemucs, Separator, SAMPLE_RATE};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -185,7 +185,6 @@ fn main() -> Result<()> {
     } else {
         Box::new(HtDemucs::load(&a.model, Device::Cpu, a.threads)?)
     };
-    let sep = MonoFold(sep);
     eprintln!(
         "loaded {} + warm-up run in {:.2}s (window {:.2}s)",
         a.model.display(),

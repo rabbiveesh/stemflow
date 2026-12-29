@@ -410,7 +410,6 @@ fn run(
             }
             g = target;
             // (folding can only lower the peak: after the limiter is fine)
-            crate::mono::fold_output(&mut out);
             // (before hushing: music we silence ourselves isn't a dropout)
             let sounding = out.iter().any(|x| x.abs() > crate::pace::SILENCE);
             let sounds = hush.apply(

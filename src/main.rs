@@ -11,7 +11,6 @@ mod looper;
 mod mixer;
 mod model;
 mod models;
-mod mono;
 mod pace;
 mod palette;
 mod share;
@@ -225,13 +224,6 @@ struct Opts {
     /// Directory with the exported .onnx models.
     #[arg(long, default_value = "models")]
     models: PathBuf,
-    /// Feed the model the original stereo instead of a mono fold. Live, this is only
-    /// where a model starts the first time: the panel's Mono input and output are
-    /// remembered for each model (src/mono.rs). Bass models start on mono input
-    /// (the models miss bass that's panned off-centre, in wide 50s-60s stereo), the
-    /// rest on stereo. `stemflow file` folds to mono unless this is given.
-    #[arg(long)]
-    stereo_in: bool,
     /// BS-RoFormer context window, seconds (trained at 13.35). 3 keeps up live on an
     /// 8 GB laptop GPU; longer needs more VRAM and compute but not more latency. With
     /// Core ML, each window length needs its own package (tools/export_bsrofo_coreml.py).
@@ -367,17 +359,7 @@ fn separator(o: &Opts) -> Result<Box<dyn Separator + Send>> {
             secs(o.window),
         )?),
     };
-    Ok(fold(sep))
-}
-
-/// The separator's input follows mono input (src/mono.rs), which can change live.
-fn fold(sep: Box<dyn Separator + Send>) -> Box<dyn Separator + Send> {
-    Box::new(mono::Input(sep))
-}
-
-/// A live model's mono input and output, as last set for it, or where it starts.
-fn select_mono(o: &Opts, id: &str, target: &str) {
-    mono::select(id, (target == "bass" && !o.stereo_in, false));
+    Ok(sep)
 }
 
 /// Load one model file (from the models folder scan).
@@ -392,7 +374,7 @@ fn load_model(o: &Opts, m: &models::Model) -> Result<Box<dyn Separator + Send>> 
             secs(o.window),
         )?),
     };
-    Ok(fold(sep))
+    Ok(sep)
 }
 
 fn streamer(o: &Opts) -> Result<Streamer<Box<dyn Separator + Send>>> {
@@ -495,7 +477,6 @@ fn run() -> Result<()> {
             // The mixer picks models by instrument: only ones that run live here.
             let o = opts.clone();
             let _ = ctl.keeps_up.set(Box::new(move |m| o.keeps_up(m)));
-            select_mono(&opts, id, target);
             control::load_beat_options(&ctl);
             // The separator's runtime is loaded by now; the tracker shares it.
             let bpath = opts.models.join(&opts.beats);
@@ -581,7 +562,6 @@ fn run() -> Result<()> {
                 let m =
                     models::find(&opts.models, id).with_context(|| format!("no model `{id}`"))?;
                 let st = wrap_live(&opts, load_model(&opts, &m)?)?;
-                select_mono(&opts, id, m.target);
                 Ok((st, m.target, m.extras))
             };
             audio::live(st, ctl, tracker, deck, &grab, output, slack, load)
@@ -727,7 +707,6 @@ fn loop_test(
     speed: f32,
     semis: f32,
 ) -> Result<()> {
-    mono::force(!o.stereo_in, false);
     let r = hound::WavReader::open(input)?;
     let spec = r.spec();
     anyhow::ensure!(
@@ -927,7 +906,6 @@ fn loop_test(
 }
 
 fn file(o: &Opts, input: &Path, output: &Path, click: bool) -> Result<()> {
-    mono::force(!o.stereo_in, false);
     let mut r =
         hound::WavReader::open(input).with_context(|| format!("opening {}", input.display()))?;
     let spec = r.spec();
