@@ -295,6 +295,7 @@ fn run(
             Some(d) => d.as_secs_f64(),
             None => -(t0 - t).as_secs_f64(),
         };
+        let device = Duration::from_secs_f64(DEVICE_LAG as f64 / SAMPLE_RATE as f64);
         let mut pace = Pace::new(SAMPLE_RATE, DEVICE_LAG as f64 / SAMPLE_RATE as f64);
         if let Some(d) = &pdeck {
             d.set_lag(DEVICE_LAG as i64);
@@ -307,6 +308,7 @@ fn run(
             // `refill` would spin here forever without playing.
             let avail = bass.len() / 2 - pos;
             if buffering || avail < 2 * block {
+                let asked = Instant::now();
                 let next = if !looping && (buffering || avail < block) {
                     match rx_out.recv_timeout(std::time::Duration::from_millis(200)) {
                         Ok(st) => Some(st),
@@ -321,6 +323,12 @@ fn run(
                     }
                 };
                 if let Some(h) = next {
+                    // Another model's first stems, and the device has run (nearly) dry
+                    // waiting for them: start over with a margin, as after running dry.
+                    // Without one, each run a little longer than the last is heard.
+                    if h.fresh && !looping && asked.elapsed() > device / 2 {
+                        buffering = true;
+                    }
                     let (st, plain) = (h.stems, h.plain);
                     pace.arrived(st.band.len() / 2, secs(h.at), h.trail, h.fresh);
                     // every live block goes into the loop buffer, played or not
@@ -409,7 +417,6 @@ fn run(
                 pos += block;
             }
             g = target;
-            // (folding can only lower the peak: after the limiter is fine)
             // (before hushing: music we silence ourselves isn't a dropout)
             let sounding = out.iter().any(|x| x.abs() > crate::pace::SILENCE);
             let sounds = hush.apply(
@@ -891,14 +898,17 @@ mod live_tests {
         }
     }
 
-    /// The mix as "bass"; runs take so many ms.
-    struct Steady(u64);
-    impl Separator for Steady {
+    /// The mix as "bass"; runs take 250 ms, but the third and fourth 20 and 40 ms more,
+    /// as they do on a busy machine.
+    struct Big(usize);
+    impl Separator for Big {
         fn window_len(&self) -> usize {
             SAMPLE_RATE as usize
         }
         fn separate(&mut self, mix: &[f32]) -> Result<Vec<f32>> {
-            std::thread::sleep(Duration::from_millis(self.0));
+            self.0 += 1;
+            let more = [0, 0, 20, 40].get(self.0 - 1).unwrap_or(&0);
+            std::thread::sleep(Duration::from_millis(250 + more));
             Ok(mix.to_vec())
         }
     }
@@ -956,7 +966,7 @@ mod live_tests {
         }
         run(io, running, st, ctl.clone(), None, None, 0.06, |_| {
             let (_, hop) = switch.ok_or_else(|| anyhow::anyhow!("no other model"))?;
-            let sep: Box<dyn Separator + Send> = Box::new(Steady(250));
+            let sep: Box<dyn Separator + Send> = Box::new(Big(0));
             Ok((Streamer::new(sep, hop, AHEAD, HOP / 10), "bass", Vec::new()))
         })
         .unwrap();
@@ -1000,19 +1010,30 @@ mod live_tests {
     /// hop it keeps up.
     #[test]
     fn a_bigger_model_takes_longer_hops() {
+        // The player had time in hand from a longer first run, so the new model's first
+        // stems come before it has given up on them (the second), or after.
+        std::thread::scope(|s| {
+            for first in [100, 130] {
+                s.spawn(move || switches_to_longer_hops(first));
+            }
+        });
+    }
+
+    fn switches_to_longer_hops(first: u64) {
         let hop = HOP * 7 / 4; // 0.35 s
-        let r = listen_switching(4.5, |_| true, (0, 0), Some((1.0, hop)));
+        let r = listen_switching(4.5, |_| true, (1, first), Some((1.0, hop)));
         assert!((r.ctl.hop() - 0.35).abs() < 1e-3, "{}", r.ctl.hop());
         assert_eq!(r.ctl.overruns.load(Ordering::Relaxed), 0);
         // at most the gap of the switch itself, and then a steady delay
-        assert!(r.ctl.dropouts.load(Ordering::Relaxed) <= 1);
+        let n = r.ctl.dropouts.load(Ordering::Relaxed);
+        assert!(n <= 1, "first run {first} ms: {n} dropouts");
         let late: Vec<f64> = r.lags.iter().filter(|l| l.0 > 2.5).map(|l| l.1).collect();
         let (min, max) = late
             .iter()
             .fold((f64::MAX, 0f64), |(a, b), l| (a.min(*l), b.max(*l)));
         assert!(
             late.len() > RATE as usize && max - min < 0.06,
-            "{min} {max}"
+            "first run {first} ms: {min} {max}"
         );
     }
 
