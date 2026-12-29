@@ -265,7 +265,7 @@ final class HUD {
         panel.isOpaque = false
         panel.backgroundColor = .clear
         panel.ignoresMouseEvents = true
-        panel.collectionBehavior = [.canJoinAllSpaces, .transient]
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
         let fx = NSVisualEffectView(frame: panel.contentRect(forFrameRect: panel.frame))
         fx.material = .hudWindow
         fx.state = .active
@@ -310,6 +310,81 @@ final class HUD {
     }
 }
 
+// MARK: - The panel under the icon
+
+/// Drops down from the menu bar icon, over full-screen apps too. macOS keeps the windows
+/// of an app with a Dock icon off another app's full-screen Space, an NSPopover included,
+/// unless they are panels that open without activating their app. It closes on a click
+/// elsewhere, Escape, or a switch to another app or Space.
+final class DropPanel: NSPanel {
+    var onOpen: () -> Void = {}
+    private weak var button: NSStatusBarButton?
+    private var monitors: [Any] = []
+
+    init(_ view: NSView) {
+        super.init(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
+        level = .statusBar
+        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        appearance = NSAppearance(named: .darkAqua)
+        isOpaque = false
+        backgroundColor = .clear
+        hasShadow = true
+        animationBehavior = .none
+        view.wantsLayer = true
+        view.layer?.cornerRadius = 12
+        view.layer?.masksToBounds = true
+        contentView = view
+        let nc = NSWorkspace.shared.notificationCenter
+        for n in [NSWorkspace.didActivateApplicationNotification, NSWorkspace.activeSpaceDidChangeNotification] {
+            nc.addObserver(self, selector: #selector(dismiss), name: n, object: nil)
+        }
+    }
+
+    override var canBecomeKey: Bool { true } // a borderless one can't by default
+    override func cancelOperation(_ sender: Any?) { dismiss() }
+
+    /// The icon's rectangle on the screen.
+    private var icon: NSRect? {
+        guard let b = button, let w = b.window else { return nil }
+        return w.convertToScreen(b.convert(b.bounds, to: nil))
+    }
+
+    func open(under b: NSStatusBarButton, size: NSSize) {
+        button = b
+        guard let icon else { return }
+        // (while a full-screen app hides the menu bar, the icon is above the screen)
+        let screen = (b.window?.screen ?? NSScreen.main)?.frame ?? icon
+        let x = max(screen.minX + 8, min(icon.midX - size.width / 2, screen.maxX - size.width - 8))
+        let top = min(icon.minY, screen.maxY) - 5
+        setFrame(NSRect(x: x, y: top - size.height, width: size.width, height: size.height), display: true)
+        onOpen()
+        makeKeyAndOrderFront(nil)
+        let clicks: NSEvent.EventTypeMask = [.leftMouseDown, .rightMouseDown, .otherMouseDown]
+        // The icon closes it itself, on mouse up.
+        monitors = [
+            NSEvent.addGlobalMonitorForEvents(matching: clicks) { [unowned self] _ in
+                if self.icon?.contains(NSEvent.mouseLocation) != true { dismiss() }
+            },
+            NSEvent.addLocalMonitorForEvents(matching: clicks) { [unowned self] ev in
+                if ev.window !== self && ev.window !== button?.window { dismiss() }
+                return ev
+            },
+        ].compactMap { $0 }
+    }
+
+    /// A new height, from the top edge down.
+    func resize(_ size: NSSize) {
+        guard isVisible, frame.size != size else { return }
+        setFrame(NSRect(x: frame.minX, y: frame.maxY - size.height, width: size.width, height: size.height), display: true)
+    }
+
+    @objc func dismiss() {
+        monitors.forEach(NSEvent.removeMonitor)
+        monitors = []
+        orderOut(nil)
+    }
+}
+
 // MARK: - Global hotkeys (Carbon: no Accessibility permission needed)
 
 /// ⌃⌥ instead of GNOME's Super: ⌘[ / ⌘] are Back / Forward in most Mac apps.
@@ -343,17 +418,17 @@ func registerHotkeys() {
 
 // MARK: - The menu bar item
 
-/// Clicking the icon opens the mixer (Mix.swift), a popover: it keeps one width, its rows
+/// Clicking the icon opens the mixer (Mix.swift) in a panel: it keeps one width, its rows
 /// don't move under the pointer, and it can stay open while you play. The loop has a
 /// window of its own (Loop.swift). The settings (model, beat click, log, quit) are
 /// behind the gear, or a right-click on the icon.
-final class Controller: NSObject, NSMenuDelegate, NSPopoverDelegate, NSWindowDelegate {
+final class Controller: NSObject, NSMenuDelegate, NSWindowDelegate {
     static let shared = Controller()
 
     let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
     let settings = NSMenu()
-    let popover = NSPopover()
     let mix = MixView { Controller.shared.send($0) }
+    lazy var panel = DropPanel(mix)
     /// The mixer as last read.
     var mixPanel: [String: Any]?
     let hud = HUD()
@@ -370,7 +445,6 @@ final class Controller: NSObject, NSMenuDelegate, NSPopoverDelegate, NSWindowDel
     let loopSec = LoopSection { Controller.shared.send($0) }
     lazy var loopWindow = makeLoopWindow()
     var loopOpen = false
-    var menuOpen = false // the panel shows
     let viewQueue = DispatchQueue(label: "stemflow.loopview")
     var viewBusy = false
     var loopState: [String: Any]? { state?["loop"] as? [String: Any] }
@@ -577,33 +651,25 @@ final class Controller: NSObject, NSMenuDelegate, NSPopoverDelegate, NSWindowDel
         mix.gear.handler = { [unowned self] in showSettings() }
         mix.loopButton.handler = { [unowned self] in toggleLoopWindow() }
         mix.onResize = { [unowned self] in fit() }
-        let vc = NSViewController()
-        vc.view = mix
-        popover.contentViewController = vc
-        popover.appearance = NSAppearance(named: .darkAqua)
-        popover.behavior = .transient
-        popover.animates = false
-        popover.delegate = self
+        panel.onOpen = { [unowned self] in poll() }
         loopSec.reload = { [unowned self] in loadLoop() }
     }
 
     /// The panel's height to its shown rows (its width never changes).
-    func fit() {
+    func fit() { panel.resize(mixSize()) }
+
+    func mixSize() -> NSSize {
         mix.layoutSubtreeIfNeeded()
-        let size = NSSize(width: MixView.width, height: mix.fittingSize.height)
-        if popover.contentSize != size { popover.contentSize = size }
+        return NSSize(width: MixView.width, height: mix.fittingSize.height)
     }
 
     @objc func clicked() {
         let ev = NSApp.currentEvent
         if ev?.type == .rightMouseUp || ev?.modifierFlags.contains(.control) == true { return showSettings() }
-        if popover.isShown { return popover.performClose(nil) }
+        if panel.isVisible { return panel.dismiss() }
         guard let b = item.button else { return }
         sync(mixer: true)
-        fit()
-        NSApp.activate(ignoringOtherApps: true)
-        popover.show(relativeTo: b.bounds, of: b, preferredEdge: .minY)
-        popover.contentViewController?.view.window?.makeKey()
+        panel.open(under: b, size: mixSize())
     }
 
     /// The panel's settings (as last read), then the app's own.
@@ -620,19 +686,12 @@ final class Controller: NSObject, NSMenuDelegate, NSPopoverDelegate, NSWindowDel
             NSWorkspace.shared.activateFileViewerSelecting([logFile(1)])
         })
         settings.addItem(ClosureItem("Quit stemflow") { Controller.shared.quit() })
-        if popover.isShown {
+        if panel.isVisible {
             settings.popUp(positioning: nil, at: NSPoint(x: 0, y: mix.gear.bounds.height + 4), in: mix.gear)
         } else if let b = item.button {
             settings.popUp(positioning: nil, at: NSPoint(x: 0, y: b.bounds.height + 5), in: b)
         }
     }
-
-    func popoverWillShow(_ notification: Notification) {
-        menuOpen = true
-        poll()
-    }
-
-    func popoverDidClose(_ notification: Notification) { menuOpen = false }
 
     func makeLoopWindow() -> NSWindow {
         let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 830, height: 440),
@@ -657,7 +716,7 @@ final class Controller: NSObject, NSMenuDelegate, NSPopoverDelegate, NSWindowDel
     /// Open it, or bring it back from behind other windows, the Dock or ⌘H.
     func showLoopWindow() {
         loopOpen = true
-        popover.performClose(nil)
+        panel.dismiss()
         NSApp.activate(ignoringOtherApps: true)
         if loopWindow.isMiniaturized { loopWindow.deminiaturize(nil) }
         loopWindow.makeKeyAndOrderFront(nil)
@@ -672,7 +731,7 @@ final class Controller: NSObject, NSMenuDelegate, NSPopoverDelegate, NSWindowDel
 
     /// The mixer, as stemflow declares it (`mix panel`), while it shows.
     func loadMix() {
-        guard isOn, menuOpen || mixPanel == nil else { return }
+        guard isOn, panel.isVisible || mixPanel == nil else { return }
         queue.async {
             let p = request("mix panel")
             DispatchQueue.main.async {
