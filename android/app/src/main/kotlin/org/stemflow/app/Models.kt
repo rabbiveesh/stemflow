@@ -66,18 +66,4 @@ object Models {
     }
 
     fun selectBeatModel(c: Context, name: String) = prefs(c).edit().putString("beat_model", name).apply()
-
-    /**
-     * Mono input and output are the core's (src/mono.rs), remembered for each model and
-     * set from the loop panel's "mono" row. These are the app's own settings from before
-     * that, where a model starts the first time: plain bass models on mono input (bass
-     * tends to come through clearer, and htdemucs can miss it altogether when it's
-     * panned), the rest on stereo.
-     */
-    private fun monoIn(c: Context, m: Model) = prefs(c).getBoolean("mono_in_" + m.id, m.stem == "bass")
-    private fun monoOut(c: Context, m: Model) = prefs(c).getBoolean("mono_out_" + m.id, false)
-
-    fun applyMono(c: Context, m: Model) {
-        Native.monoSelect(c.filesDir.path, m.id, monoIn(c, m), monoOut(c, m))
-    }
 }

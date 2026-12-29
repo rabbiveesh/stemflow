@@ -31,8 +31,6 @@ mod model;
 #[path = "../../../src/models.rs"]
 #[allow(dead_code)] // the desktop's model scanning; the app asks only for a file's stems
 mod models;
-#[path = "../../../src/mono.rs"]
-mod mono;
 #[path = "../../../src/palette.rs"]
 mod palette;
 #[path = "../../../src/share.rs"]
@@ -132,7 +130,6 @@ impl Mixer {
                     .sum();
             }
         }
-        mono::fold_output(&mut out);
         let next_peak = (2 * block..bass.len()).fold(0f32, |m, k| {
             m.max(
                 (0..target.len())
@@ -248,7 +245,6 @@ pub extern "system" fn Java_org_stemflow_app_Native_engineNew<'l>(
         } else {
             Box::new(LiteRtDemucs::load(path, accel, 0)?)
         };
-        let sep: Box<dyn Separator> = Box::new(mono::Input(sep));
         let secs = |s: f32| (s * SAMPLE_RATE as f32).round() as usize;
         let (hop, la, xf) = (secs(hop), secs(lookahead), secs(xfade));
         ensure!(
@@ -265,25 +261,6 @@ pub extern "system" fn Java_org_stemflow_app_Native_engineNew<'l>(
         throw(&mut env, e);
         0
     })
-}
-
-/// Model `id` is the one playing (or picked): its mono input and output, as last
-/// set in the panel, or `input` and `output` the first time (src/mono.rs).
-#[no_mangle]
-pub extern "system" fn Java_org_stemflow_app_Native_monoSelect<'l>(
-    mut env: JNIEnv<'l>,
-    _: JClass<'l>,
-    dir: JString<'l>,
-    id: JString<'l>,
-    input: jni::sys::jboolean,
-    output: jni::sys::jboolean,
-) {
-    if let Ok(d) = env.get_string(&dir) {
-        bookmarks::set_state_dir(String::from(d).into());
-    }
-    if let Ok(id) = env.get_string(&id) {
-        mono::select(&String::from(id), (input != 0, output != 0));
-    }
 }
 
 /// Release an engine (model, GPU delegate and their ~1 GB). `h` is dead afterwards.

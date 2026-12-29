@@ -23,8 +23,7 @@
 //! loop panel                 -> the loop panel to show (src/loopdeck/panel.rs)
 //! loop bookmarks             -> the saved loops, not the state (also loop save <name>,
 //!                            recall|delete <created>, rename <created> <name>, repair,
-//!                            playpause, stems_only on|off, mono_in on|off,
-//!                            mono_out on|off, pair, join <code>, unpair,
+//!                            playpause, stems_only on|off, pair, join <code>, unpair,
 //!                            paste <message>)
 //! loop share <created>|all   -> a message with the loop's code (src/share.rs), as a string
 //! quit                       stop stemflow (as Ctrl-C would), after replying

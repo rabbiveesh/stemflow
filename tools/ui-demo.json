@@ -612,34 +612,6 @@
               "tip": "Hear the plain mix and save power; a loop is separated when you make it"
             }
           ]
-        },
-        {
-          "hidden": false,
-          "id": "mono",
-          "items": [
-            {
-              "accent": false,
-              "ask": null,
-              "enabled": true,
-              "kind": "button",
-              "label": "Mono input",
-              "on": false,
-              "send": [
-                "loop mono_in on"
-              ]
-            },
-            {
-              "accent": false,
-              "ask": null,
-              "enabled": true,
-              "kind": "button",
-              "label": "Mono output",
-              "on": false,
-              "send": [
-                "loop mono_out on"
-              ]
-            }
-          ]
         }
       ]
     },
@@ -745,34 +717,6 @@
                 "loop stems_only on"
               ],
               "tip": "Hear the plain mix and save power; a loop is separated when you make it"
-            }
-          ]
-        },
-        {
-          "hidden": false,
-          "id": "mono",
-          "items": [
-            {
-              "accent": false,
-              "ask": null,
-              "enabled": true,
-              "kind": "button",
-              "label": "Mono input",
-              "on": false,
-              "send": [
-                "loop mono_in on"
-              ]
-            },
-            {
-              "accent": false,
-              "ask": null,
-              "enabled": true,
-              "kind": "button",
-              "label": "Mono output",
-              "on": false,
-              "send": [
-                "loop mono_out on"
-              ]
             }
           ]
         },
@@ -1671,34 +1615,6 @@
               "tip": "Hear the plain mix and save power; a loop is separated when you make it"
             }
           ]
-        },
-        {
-          "hidden": false,
-          "id": "mono",
-          "items": [
-            {
-              "accent": false,
-              "ask": null,
-              "enabled": true,
-              "kind": "button",
-              "label": "Mono input",
-              "on": false,
-              "send": [
-                "loop mono_in on"
-              ]
-            },
-            {
-              "accent": false,
-              "ask": null,
-              "enabled": true,
-              "kind": "button",
-              "label": "Mono output",
-              "on": false,
-              "send": [
-                "loop mono_out on"
-              ]
-            }
-          ]
         }
       ]
     },
@@ -1804,34 +1720,6 @@
                 "loop stems_only on"
               ],
               "tip": "Hear the plain mix and save power; a loop is separated when you make it"
-            }
-          ]
-        },
-        {
-          "hidden": false,
-          "id": "mono",
-          "items": [
-            {
-              "accent": false,
-              "ask": null,
-              "enabled": true,
-              "kind": "button",
-              "label": "Mono input",
-              "on": false,
-              "send": [
-                "loop mono_in on"
-              ]
-            },
-            {
-              "accent": false,
-              "ask": null,
-              "enabled": true,
-              "kind": "button",
-              "label": "Mono output",
-              "on": false,
-              "send": [
-                "loop mono_out on"
-              ]
             }
           ]
         },

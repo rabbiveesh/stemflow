@@ -57,7 +57,7 @@ fn place(id: &str) -> Place {
         "pitch" => Place::Line(4),
         "chips" => Place::Line(5),
         "bookmarks" | "share" | "sync" | "qr" | "scan" | "pair" | "unpair" => Place::Side,
-        "stems_only" | "mono" => Place::Setup,
+        "stems_only" => Place::Setup,
         _ => Place::Line(6),
     }
 }

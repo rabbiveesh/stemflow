@@ -329,7 +329,6 @@ pub fn live(
             }
             g = target;
             // (folding can only lower the peak: after the limiter is fine)
-            crate::mono::fold_output(&mut out);
             playback.write(&out)?;
         }
     });

@@ -60,7 +60,6 @@ removes the sink, which puts Spotify back on your normal output.
 | `--bass P` / `--band P` | | set each level separately, in % of how loud it sounds (50 = half as loud) |
 | `--window S` | `3` | BS-RoFormer context; longer needs more GPU memory, not more latency |
 | `--output SINK` | default sink | where the bass plays |
-| `--stereo-in` | off | `file`: feed the model real stereo instead of a mono fold; live: start new models on stereo input (see below) |
 | `--target STEM` | `bass` | the stem solo / full / remove act on: `vocals` (karaoke), `other`, `piano`, `lead_piano`, `comp_piano`, `guitar`, `lead_guitar`, `rhythm_guitar`, `drums` (`bsrofo` or `demucs`, and that stem's model file) |
 
 Latency is roughly lookahead + hop + 0.3 s of buffer, so about 2.8 s by default.
@@ -298,7 +297,7 @@ macos/install.sh            # builds ~/Applications/Stemflow.app and opens it (-
 ```
 
 The same mixer and loop window as on GNOME; the clef in the panel starts and stops
-stemflow, and the model, mono and beat click are behind the gear. It starts `stemflow live` itself (flags from
+stemflow, and the model and beat click are behind the gear. It starts `stemflow live` itself (flags from
 `STEMFLOW_ARGS` in `~/.config/stemflow/env`, log in `~/Library/Logs/stemflow.log`), so
 the recording permission is asked for "Stemflow". It's in the Dock and ⌘-Tab too:
 clicking the Dock icon opens the loop window or brings it in front of your other windows,
@@ -400,15 +399,9 @@ with a 1 s hop. Windows of 5 s and up run out of the 8 GB in fp32.
   server. Either switch to `pipewire-pulse`, or run `sudo snap disconnect spotify:pipewire`.
 - Only the separated audio is played back; nothing is recorded or saved in live mode.
   Saving streamed audio would go against most streaming services' terms.
-- **Input is folded to mono by default.** The models were trained on pop mixes with the
-  bass in the centre, and they miss bass panned to one side. On wide 1960s stereo
-  (the Oscar Peterson Trio's *Night Train*), htdemucs_ft returned silence for a whole
-  30 s clip; with mono input it found the bass in every second.
-- **Mono input and Mono output** are two toggles in every app's panel (behind the
-  gear on the Mac and GNOME, the Android Stems tab), remembered for each model. Mono input
-  is the fold above; it's where bass models start, but it leaves a voice's wide
-  reverb in the band as an echo, so the rest start on stereo. Mono output folds
-  what's played to mono, which cancels a hard-panned echo of what was removed.
+- **Audio is stereo in and stereo out**, on every platform. The models were trained on pop
+  mixes with the bass in the centre, and htdemucs_ft can miss bass panned hard to one side
+  (some wide 1960s stereo, such as the Oscar Peterson Trio's *Night Train*).
 - Bowed (arco) bass is mostly missed by both models; there's very little of it in
   their training data.
 - The model is swappable behind the `Separator` trait in `src/model.rs`.

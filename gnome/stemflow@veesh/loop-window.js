@@ -36,7 +36,7 @@ const ControlProxy = Gio.DBusProxy.makeProxyWrapper(IFACE);
 const PLACES = {
     now: 'title', strip: 'title', info: 'top', hint: 'hint', beat: 'bars', actions: 'bars',
     view: 0, transport: 1, grab: 1, edit: 2, units: 2, speed: 3, pitch: 4, chips: 5, bookmarks: 'side',
-    share: 'side', sync: 'side', qr: 'side', scan: 'side', pair: 'side', unpair: 'side', stems_only: null, mono: null,
+    share: 'side', sync: 'side', qr: 'side', scan: 'side', pair: 'side', unpair: 'side', stems_only: null,
 };
 
 const CSS = `
