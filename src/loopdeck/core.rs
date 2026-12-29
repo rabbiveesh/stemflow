@@ -53,6 +53,8 @@ pub enum Event {
     Cut(String),
     /// The beat options changed: read the loop's bars again.
     Redecode(Settings),
+    /// The headphones (or whatever we played to) went away.
+    OutputGone,
 }
 
 /// Slow work on the looper (the beat network), run off the deck's thread.
@@ -361,6 +363,10 @@ impl Core {
             }
             Event::Cut(why) => self.songs.cut(&why, None),
             Event::Redecode(s) => self.redecode(s.meter, s.feel),
+            Event::OutputGone => {
+                self.output_gone();
+                self.changed = true;
+            }
         }
         self.advance();
         std::mem::take(&mut self.jobs)
@@ -1382,6 +1388,27 @@ impl Core {
         } else {
             self.play_source();
         }
+    }
+
+    /// Stop the music where it is, as headphones that disconnect do elsewhere: a loop
+    /// is held, and otherwise the player paused, with whatever was on its way (a loop
+    /// being found, a bookmark, the buffer after a loop) called off.
+    fn output_gone(&mut self) {
+        if matches!(self.mode, Mode::Looping { .. }) && self.looper.playing() {
+            // (the player is paused for it, or fetching unheard: that carries on)
+            return self.looper.set_held(true);
+        }
+        self.expect = Expect {
+            jump: 0,
+            song: 0,
+            state: self.t + OURS_MS,
+        };
+        self.opening = None;
+        // (asked even if it wasn't playing when last seen)
+        self.source.pause();
+        self.looper.stop();
+        self.mode = Mode::Live;
+        self.say("");
     }
 
     /// Play a bookmark: the player to that recording and to a run-up before the

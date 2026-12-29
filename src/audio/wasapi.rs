@@ -644,6 +644,7 @@ const DEVICE_MS: u32 = 40;
 const PRIME_MS: u32 = 40;
 
 struct Output {
+    device: IMMDevice,
     id: String,
     client: IAudioClient,
     render: IAudioRenderClient,
@@ -672,12 +673,18 @@ impl Output {
             let render: IAudioRenderClient = client.GetService()?;
             client.Start()?;
             Ok(Self {
+                device: d,
                 id,
                 client,
                 render,
                 size,
             })
         }
+    }
+
+    /// The device is gone (headphones disconnected), not just no longer the default.
+    fn gone(&self) -> bool {
+        !unsafe { self.device.GetState() }.is_ok_and(|s| s == DEVICE_STATE_ACTIVE)
     }
 
     /// Top the device up from `rx`, with silence if it has fewer than `least` frames.
@@ -729,6 +736,14 @@ impl Drop for Output {
     }
 }
 
+/// Tell `live` that the output went away, and leave what was queued for it unplayed.
+fn lost(rx: &mut rtrb::Consumer<f32>) {
+    super::OUTPUTS_GONE.fetch_add(1, Ordering::Relaxed);
+    if let Ok(c) = rx.read_chunk(rx.slots()) {
+        c.commit_all();
+    }
+}
+
 /// Play the ring for as long as its other end lives, on the default output wherever that
 /// moves (headphones plugged in), or on the one asked for.
 fn play_loop(want: Option<String>, rate: u32, mut rx: rtrb::Consumer<f32>, stats: &Stats) {
@@ -771,7 +786,11 @@ fn play_loop(want: Option<String>, rate: u32, mut rx: rtrb::Consumer<f32>, stats
             }
             Ok(_) => {}
             Err(_) => {
-                out = None; // the device went away
+                // the device went away, or changed how it runs
+                if o.gone() {
+                    lost(&mut rx);
+                }
+                out = None;
                 continue;
             }
         }
@@ -779,6 +798,9 @@ fn play_loop(want: Option<String>, rate: u32, mut rx: rtrb::Consumer<f32>, stats
             looked = Instant::now();
             let now = output_device(None).and_then(|d| Ok(unsafe { take(d.GetId()?) }));
             if now.is_ok_and(|id| id != o.id) {
+                if o.gone() {
+                    lost(&mut rx);
+                }
                 out = None;
                 continue;
             }

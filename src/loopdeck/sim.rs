@@ -375,6 +375,10 @@ impl Sim {
         self.event(Event::Cmd(c, self.s));
     }
 
+    pub fn output_gone(&mut self) {
+        self.event(Event::OutputGone);
+    }
+
     pub fn play(&mut self) {
         self.p.lock().unwrap().playing = true;
     }
@@ -607,6 +611,57 @@ mod tests {
         let h = heard_since(&s, 9_000);
         assert!(h.iter().all(|x| x.is_some_and(|x| x.0 == 1)), "{h:?}");
         assert!(s.core.state().loop_from >= 0);
+    }
+
+    /// The headphones disconnect: whatever plays stops, and stays stopped until played.
+    #[test]
+    fn headphones_that_disconnect_pause_the_music() {
+        // live, in the buffer after a loop, and while a loop is being found
+        for case in ["live", "tail", "finding"] {
+            let mut s = two_songs();
+            s.play();
+            s.run(40_000);
+            match case {
+                "tail" => {
+                    s.cmd("4");
+                    s.run(20_000);
+                    s.cmd("live");
+                    s.run(500);
+                }
+                "finding" => {
+                    s.held = Some(Vec::new());
+                    s.cmd("4");
+                }
+                _ => {}
+            }
+            s.output_gone();
+            if case == "finding" {
+                s.finish_jobs();
+            }
+            s.run(5_000);
+            assert!(!s.player().2, "{case}: the player is paused");
+            assert_eq!(s.core.mode_name(), "live", "{case}");
+            assert!(heard_since(&s, 4_500).iter().all(|h| h.is_none()), "{case}");
+            s.play();
+            s.run(3_000);
+            assert!(s.now_heard().is_some(), "{case}: plays again");
+        }
+        // a loop is held where it is, and pausing an already held one changes nothing
+        let mut s = two_songs();
+        s.play();
+        s.run(40_000);
+        s.cmd("4");
+        s.run(20_000);
+        for _ in 0..2 {
+            s.output_gone();
+            s.run(3_000);
+            let st = s.core.state();
+            assert!(st.playing && st.held && !s.player().2, "{st:?}");
+            assert!(s.now_heard().is_none());
+        }
+        s.cmd("playpause");
+        s.run(500);
+        assert!(s.now_heard().is_some());
     }
 
     /// Played from the player's own controls while a loop holds it paused: the
