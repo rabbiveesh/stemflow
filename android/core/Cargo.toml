@@ -20,8 +20,8 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 strum = { version = "0.26", features = ["derive"] }
 realfft = "3"
-# Only because src/model.rs (shared with the desktop, for the Separator trait and
-# MonoFold) also holds the ONNX Runtime separators. Unused at run time here.
+# Only because src/model.rs (shared with the desktop, for the Separator trait) also
+# holds the ONNX Runtime separators. Unused at run time here.
 clap = { version = "4", features = ["derive"] }
 ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic"] }
 # the loop deck's job thread runs in the background (src/loopdeck/mod.rs); src/sync.rs

@@ -305,7 +305,7 @@ final class MixView: NSView {
         gear.isBordered = false
         gear.image = NSImage(systemSymbolName: "gearshape", accessibilityDescription: "Settings")
         gear.contentTintColor = Plum.soft
-        gear.toolTip = "Model, mono, beat click, log, quit"
+        gear.toolTip = "Model, beat click, log, quit"
         for b in [clef, gear] { b.setContentHuggingPriority(.required, for: .horizontal) }
         subtitle.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
         subtitle.isSelectable = false

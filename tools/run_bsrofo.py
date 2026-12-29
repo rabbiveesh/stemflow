@@ -1,7 +1,6 @@
 """Run BS-Roformer SW (6-stem) offline and keep the bass stem.
 
-Input is folded to mono first, the same as stemflow's default. Chunks of the
-model's native size are overlap-added with a triangular window.
+Input is stereo, as in stemflow. Chunks of the model's native size are overlap-added with a triangular window.
 
 Usage: .venv-gpu/bin/python -I run_bsrofo.py <model_dir> <out_suffix> in1.wav [in2.wav ...]
   Runs on CUDA in fp16 when available; CPU works but takes minutes per chunk.
@@ -45,8 +44,7 @@ torch.set_num_threads(max(1, torch.get_num_threads()))
 for path in inputs:
     x, sr = sf.read(path, dtype="float32", always_2d=True)
     assert sr == 44100, sr
-    mono = x.mean(axis=1, keepdims=True)
-    x = np.repeat(mono, 2, axis=1).T  # (2, n)
+    x = (np.repeat(x, 2, axis=1) if x.shape[1] == 1 else x).T  # (2, n)
     n = x.shape[1]
     pad = hop
     total = n + 2 * pad

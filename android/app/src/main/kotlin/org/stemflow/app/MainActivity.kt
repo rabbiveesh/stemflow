@@ -243,7 +243,7 @@ class MainActivity : Activity() {
         "now" -> nowBox
         "strip" -> stripBox
         "bookmarks", "share", "sync", "qr", "scan", "pair", "unpair" -> bookmarksBox
-        "stems_only", "mono" -> stemsLoopBox
+        "stems_only" -> stemsLoopBox
         else -> loopsBox
     }
 
@@ -296,7 +296,7 @@ class MainActivity : Activity() {
         )
     }
 
-    /** Set once and left alone: the model, mono, only stemming loops, the tile. */
+    /** Set once and left alone: the model, only stemming loops, the tile. */
     private fun settingsSheet(mixSetup: View): Dialog {
         val sheet = column()
         val d = Dialog(this).apply { requestWindowFeature(android.view.Window.FEATURE_NO_TITLE) }

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run BS-Roformer SW (GPU, tools/.venv-gpu) on the A/B clips; inputs are folded to mono.
+# Run BS-Roformer SW (GPU, tools/.venv-gpu) on the A/B clips.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 src=$here/../out/ab/src

@@ -119,9 +119,7 @@ fn head(
     let c = if st.settings { plum::INK } else { plum::SOFT };
     ui::sign(ui, ui::Sign::Gear, at.center(), c);
     ui::focus_ring(ui, &r, at, 6.0);
-    if r.on_hover_text("Model, mono, beat click, log, quit")
-        .clicked()
-    {
+    if r.on_hover_text("Model, beat click, log, quit").clicked() {
         acts.push(Act::Settings);
     }
     ui.add_space(3.0);

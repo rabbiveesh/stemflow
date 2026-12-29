@@ -345,7 +345,7 @@ func registerHotkeys() {
 
 /// Clicking the icon opens the mixer (Mix.swift), a popover: it keeps one width, its rows
 /// don't move under the pointer, and it can stay open while you play. The loop has a
-/// window of its own (Loop.swift). The settings (model, mono, beat click, log, quit) are
+/// window of its own (Loop.swift). The settings (model, beat click, log, quit) are
 /// behind the gear, or a right-click on the icon.
 final class Controller: NSObject, NSMenuDelegate, NSPopoverDelegate, NSWindowDelegate {
     static let shared = Controller()
