@@ -7,8 +7,8 @@ frame count is fixed: T = 1 + window / 512. Measured on an M5 at T = 259 (3 s):
 fp16 on the GPU 0.31 s per window, fp32 on the GPU 0.78 s, CPU (ONNX) 2.1 s. The
 Neural Engine is slow for it (2.6 s), so stemflow runs these on CPU+GPU.
 
-Usage: .venv/bin/python -I export_bsrofo_coreml.py ../models/ext/bsrofo ../models [stem] [seconds,...] [fp16|fp32] [--finetune PT]
-(--finetune: a fine-tune's stems, e.g. lead_guitar,rhythm_guitar, as in export_bsrofo.py)
+Usage: .venv/bin/python -I export_bsrofo_coreml.py ../models/ext/bsrofo ../models [stem] [seconds,...] [fp16|fp32] [--finetune PT]...
+(--finetune: a fine-tune's stems, e.g. lead_guitar,rhythm_guitar, as in export_bsrofo.py; once per fine-tune)
 Writes bsrofo_sw_<stem>.t<T>.mlpackage (fp32 adds .fp32 before .mlpackage), which
 stemflow picks for --sep bsrofo --window <seconds> on --device coreml. Default
 window 3 s, fp16. Conversion works on Linux too; only running it needs a Mac.
@@ -36,12 +36,12 @@ def _einsum(eq, *xs):
 
 rot.einsum = _einsum
 
-src_dir, out_dir, STEMS, FT, rest = args()
+src_dir, out_dir, STEMS, FTS, rest = args()
 WINDOWS = [float(w) for w in (rest[0] if rest else "3").split(",")]
 FP32 = (rest[1] if len(rest) > 1 else "fp16") == "fp32"
 STEM = "+".join(STEMS)
 
-m, spec = load(src_dir, STEMS, FT)
+m, spec = load(src_dir, STEMS, FTS)
 core = Core(m, spec).eval()
 for w in WINDOWS:
     n = round(w * 44100)

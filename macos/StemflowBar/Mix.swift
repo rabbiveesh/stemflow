@@ -313,7 +313,7 @@ final class MixView: NSView {
         texts.orientation = .vertical
         texts.alignment = .leading
         texts.spacing = 0
-        texts.setContentHuggingPriority(.init(1), for: .horizontal)
+        texts.setHuggingPriority(.init(1), for: .horizontal)
         let head = NSStackView(views: [clef, texts, gear])
         head.spacing = 8
 
@@ -351,17 +351,6 @@ final class MixView: NSView {
         off("")
     }
     required init?(coder: NSCoder) { fatalError() }
-
-    /// The popover's own frame view behind this one gets the colour too, so its arrow
-    /// matches.
-    override func viewDidMoveToWindow() {
-        super.viewDidMoveToWindow()
-        guard let frame = window?.contentView?.superview, backdrop.superview !== frame else { return }
-        backdrop.frame = frame.bounds
-        backdrop.autoresizingMask = [.width, .height]
-        frame.addSubview(backdrop, positioned: .below, relativeTo: frame.subviews.first)
-    }
-    private let backdrop = PlumView(Plum.ground)
 
     override func draw(_ dirty: NSRect) {
         Plum.ground.setFill()

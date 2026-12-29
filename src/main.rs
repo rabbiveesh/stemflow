@@ -11,6 +11,7 @@ mod looper;
 mod mixer;
 mod model;
 mod models;
+mod pace;
 mod palette;
 mod share;
 mod socket;
@@ -233,7 +234,8 @@ struct Opts {
     scnet_weight: f32,
     #[arg(long, value_enum, default_value_t = default_device())]
     device: Device,
-    /// Seconds of new audio per model run. Compute time per run must stay below this.
+    /// Seconds of new audio per model run. Compute time per run must stay below this; live
+    /// takes more at a time for a model that needs it.
     #[arg(long, default_value_t = 1.0)]
     hop: f32,
     /// Seconds of future context each output sample gets. More = cleaner, laggier.
@@ -407,8 +409,30 @@ fn live_model(o: &Opts) -> Option<models::Model> {
     models::find(&o.models, &id)
 }
 
-fn wrap(o: &Opts, sep: Box<dyn Separator + Send>) -> Result<Streamer<Box<dyn Separator + Send>>> {
-    let (hop, la, xf) = (secs(o.hop), secs(o.lookahead), secs(o.xfade));
+fn wrap(o: &Opts, sep: Box<dyn Separator + Send>) -> Result<audio::Live> {
+    wrap_hop(o, sep, secs(o.hop))
+}
+
+/// For live: `--hop`, or as much more as this model needs to keep up here.
+fn wrap_live(o: &Opts, mut sep: Box<dyn Separator + Send>) -> Result<audio::Live> {
+    // the quicker of two runs: something else may have had the GPU during one
+    let x = vec![0f32; 2 * sep.window_len()];
+    let mut run = f32::MAX;
+    for _ in 0..2 {
+        let t = std::time::Instant::now();
+        sep.separate(&x)?;
+        run = run.min(t.elapsed().as_secs_f32());
+    }
+    let room = sep.valid_len().saturating_sub(secs(o.lookahead)) as f32 / SAMPLE_RATE as f32;
+    let hop = stream::hop_for(run, o.hop, room);
+    if hop > o.hop {
+        eprintln!("stemflow: a run takes {run:.2} s, so {hop:.1} s of music at a time");
+    }
+    wrap_hop(o, sep, secs(hop))
+}
+
+fn wrap_hop(o: &Opts, sep: Box<dyn Separator + Send>, hop: usize) -> Result<audio::Live> {
+    let (la, xf) = (secs(o.lookahead), secs(o.xfade));
     if xf > la {
         bail!("--xfade must be <= --lookahead");
     }
@@ -437,7 +461,7 @@ fn run() -> Result<()> {
         } => {
             let m = live_model(&opts);
             let st = match &m {
-                Some(m) => wrap(&opts, load_model(&opts, m)?)?,
+                Some(m) => wrap_live(&opts, load_model(&opts, m)?)?,
                 None => streamer(&opts)?, // the ensemble
             };
             let target = m.as_ref().map_or(opts.target().name(), |m| m.target);
@@ -513,29 +537,19 @@ fn run() -> Result<()> {
             } else {
                 None
             };
-            let (lat, hop) = (
-                st.latency() as f64 / SAMPLE_RATE as f64,
-                st.hop as f64 / SAMPLE_RATE as f64,
-            );
+            ctl.set_hop(st.hop as f32 / SAMPLE_RATE as f32);
+            ctl.set_lag(audio::start_lag(st.hop, st.delay(), slack));
             // Off the bus is fine (e.g. no session bus over ssh): CLI flags still work.
             #[cfg(target_os = "linux")]
-            let _bus = dbus::serve(
-                ctl.clone(),
-                opts.models.clone(),
-                &grab,
-                lat + slack as f64,
-                hop,
-            )
-            .map_err(|e| eprintln!("stemflow: no D-Bus control ({e})"))
-            .ok();
+            let _bus = dbus::serve(ctl.clone(), opts.models.clone(), &grab)
+                .map_err(|e| eprintln!("stemflow: no D-Bus control ({e})"))
+                .ok();
             // The same controls on a Unix socket (the macOS menu bar app, scripts).
             match socket::serve(
                 ctl.clone(),
                 socket::Info {
                     models: opts.models.clone(),
                     app: grab.clone(),
-                    latency: lat + slack as f64,
-                    hop,
                     beats: tracker.is_some(),
                 },
             ) {
@@ -547,7 +561,7 @@ fn run() -> Result<()> {
             let load = move |id: &str| -> Result<(audio::Live, &'static str, Vec<&'static str>)> {
                 let m =
                     models::find(&opts.models, id).with_context(|| format!("no model `{id}`"))?;
-                let st = wrap(&opts, load_model(&opts, &m)?)?;
+                let st = wrap_live(&opts, load_model(&opts, &m)?)?;
                 Ok((st, m.target, m.extras))
             };
             audio::live(st, ctl, tracker, deck, &grab, output, slack, load)

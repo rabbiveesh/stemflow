@@ -89,6 +89,13 @@ pub struct Control {
     /// Latest model run time in microseconds, and how many runs overran the hop.
     pub compute_us: AtomicU64,
     pub overruns: AtomicU64,
+    /// Silences heard in the middle of the music (`crate::pace`): what "dropouts" are.
+    pub dropouts: AtomicU64,
+    /// Microseconds from the source to the speakers: measured as it plays, and before
+    /// that what it should come to.
+    lag_us: AtomicU64,
+    /// Milliseconds of new audio per run of the model running (`stream::hop_for`).
+    hop_ms: AtomicU64,
     /// Beat click (src/beats.rs): on/off, beats per bar (0 = auto), feel (0.5 half
     /// time, 1, 2 double time), and what the tracker last found ("" = nothing yet).
     click: AtomicBool,
@@ -119,6 +126,30 @@ impl Control {
         }
         Arc::new(c)
     }
+    /// Seconds from the source to the speakers.
+    pub fn lag(&self) -> f64 {
+        self.lag_us.load(Ordering::Relaxed) as f64 / 1e6
+    }
+
+    /// Seconds of new audio per model run.
+    pub fn hop(&self) -> f64 {
+        self.hop_ms.load(Ordering::Relaxed) as f64 / 1e3
+    }
+
+    pub fn set_hop(&self, s: f32) {
+        self.hop_ms
+            .store((s * 1e3).round() as u64, Ordering::Relaxed);
+    }
+
+    /// Re-announced when it has moved enough to show (0.1 s).
+    pub fn set_lag(&self, s: f64) {
+        let us = (s.max(0.0) * 1e6) as u64;
+        if self.lag_us.load(Ordering::Relaxed).abs_diff(us) >= 50_000 {
+            self.lag_us.store(us, Ordering::Relaxed);
+            self.touch();
+        }
+    }
+
     /// Something the UIs show changed (from another thread): re-announce it.
     pub fn touch(&self) {
         self.generation.fetch_add(1, Ordering::Relaxed);
@@ -623,7 +654,7 @@ mod tests {
         // "novocals" finds the vocals among the extras; the rest stay
         c.snap("novocals").unwrap();
         let g = c.all_gains();
-        assert_eq!((g.target, g.extras), (1.0, [0.0, 1.0, 1.0]));
+        assert_eq!((g.target, &g.extras[..3]), (1.0, &[0.0, 1.0, 1.0][..]));
         assert_eq!(c.describe(), "No vocals");
         c.snap("full").unwrap();
         c.set_stem_level(2, 0.0);
@@ -634,9 +665,12 @@ mod tests {
         c.set_stem_level(3, 0.0);
         assert_eq!(c.describe(), "Lead guitar solo");
         let g = c.all_gains();
-        assert_eq!((g.target, g.band, g.extras), (0.0, 0.0, [0.0, 1.0, 0.0]));
+        assert_eq!(
+            (g.target, g.band, &g.extras[..3]),
+            (0.0, 0.0, &[0.0, 1.0, 0.0][..])
+        );
         // a two-stem model leaves the unused extras silent
         c.set_extras(&["vocals"]);
-        assert_eq!(c.all_gains().extras[1..], [0.0, 0.0]);
+        assert_eq!(c.all_gains().extras[1..], [0.0; MAX_EXTRAS - 1]);
     }
 }

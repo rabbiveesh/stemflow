@@ -257,6 +257,12 @@ impl Deck {
         self.event(Event::Cut(why.into()));
     }
 
+    /// What we play to went away (headphones disconnected): pause.
+    #[allow(dead_code)] // the phone has its own
+    pub fn output_gone(&self) {
+        self.event(Event::OutputGone);
+    }
+
     pub fn stems_only(&self) -> bool {
         self.io.stems_only.load(Ordering::Relaxed)
     }

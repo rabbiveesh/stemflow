@@ -10,7 +10,8 @@
 //!
 //! Output is `lookahead` samples behind the input stream (`delay()`); in wall-clock
 //! terms a sample waits up to `hop` more for its block to be computed, so live
-//! latency ≈ lookahead + hop + compute time + device buffering.
+//! latency is at least lookahead + hop + compute time + device buffering (a player that
+//! waits for more than one hop before it starts adds that; src/pace.rs measures it).
 
 use crate::model::Separator;
 use anyhow::Result;
@@ -18,8 +19,21 @@ use anyhow::Result;
 /// Below this (-80 dBFS) the input counts as silence and the model isn't run.
 const SILENCE: f32 = 1e-4;
 
-/// Stems a model can play besides its target (bass + vocals + lead + rhythm guitar: 3).
-pub const MAX_EXTRAS: usize = 3;
+/// Stems a model can play besides its target. Every instrument at once is eight stems: bass,
+/// vocals, drums, both guitars, both piano parts and the rest.
+pub const MAX_EXTRAS: usize = 7;
+
+/// Seconds of audio to give a model whose run takes `run` seconds: `least`, or enough more
+/// that runs fit with some room, in steps of 0.1 s. Never over `most` (what the window
+/// holds besides the lookahead); a run that doesn't fit in that can't keep up anyway.
+pub fn hop_for(run: f32, least: f32, most: f32) -> f32 {
+    let need = (run * 1.15 * 10.0).ceil() / 10.0;
+    if need <= least || run >= most {
+        least
+    } else {
+        need.min(most)
+    }
+}
 
 /// One hop of output, unmixed: the bass and everything else ("band" = mix - bass),
 /// each interleaved stereo. Levels are applied at playback, so a level change is
@@ -62,6 +76,7 @@ pub struct Streamer<S: Separator> {
     win: Vec<f32>,  // planar [2, seg]
     tail: Vec<f32>, // [stems][2, xfade]: previous step's stems just past their slice
     have_tail: bool,
+    ran: bool,
 }
 
 impl<S: Separator> Streamer<S> {
@@ -86,6 +101,7 @@ impl<S: Separator> Streamer<S> {
             win: vec![0.0; 2 * seg],
             tail: vec![0.0; 2 * xfade * stems],
             have_tail: false,
+            ran: false,
         }
     }
 
@@ -113,13 +129,14 @@ impl<S: Separator> Streamer<S> {
         self.lookahead
     }
 
-    /// Worst-case wall-clock latency in samples (excluding compute and device buffers).
-    pub fn latency(&self) -> usize {
-        self.hop + self.lookahead
+    /// Whether the last `process` needed the model (it doesn't for silence).
+    pub fn ran(&self) -> bool {
+        self.ran
     }
 
     /// Feed exactly `hop` interleaved stereo frames, get `hop` frames of stems back
-    /// (delayed by `delay()`).
+    /// (delayed by `delay()`). Silence has to be fed too: it brings out the last
+    /// `delay()` frames of what played before it.
     pub fn process(&mut self, input: &[f32]) -> Result<Stems> {
         let (seg, hop, xf, n) = (self.seg, self.hop, self.xfade, self.stems);
         assert_eq!(input.len(), 2 * hop);
@@ -139,6 +156,7 @@ impl<S: Separator> Streamer<S> {
                 .iter()
                 .all(|s| s.abs() < SILENCE)
         });
+        self.ran = !quiet;
         let est = if quiet {
             vec![0f32; 2 * seg * n]
         } else {
@@ -148,7 +166,8 @@ impl<S: Separator> Streamer<S> {
         // The mix itself is exact; only the split between stems is estimated, so
         // the band is what's left once every stem is taken out.
         let mut band = vec![0f32; 2 * hop];
-        for ch in 0..2 {
+        // Exact zeros for silence: the looper's tail finds a pause by them, to skip it.
+        for ch in 0..if quiet { 0 } else { 2 } {
             let m = &self.win[ch * seg..(ch + 1) * seg];
             for i in 0..hop {
                 band[2 * i + ch] = m[start + i];
@@ -187,7 +206,7 @@ impl<S: Separator> Streamer<S> {
 mod tests {
     use super::*;
 
-    /// Identity "separator": the stream must reproduce its input, delayed by latency().
+    /// Identity "separator": the stream must reproduce its input, delayed by delay().
     struct Ident(usize);
     impl Separator for Ident {
         fn window_len(&self) -> usize {
@@ -225,6 +244,33 @@ mod tests {
             s.process(&tone).unwrap();
         }
         assert!(s.sep.1 > 0);
+    }
+
+    /// A song that stops dead is heard to its end, then exact silence with the model at
+    /// rest, and none of it turns up again when the next one starts.
+    #[test]
+    fn an_ending_comes_out_in_the_silence_after_it() {
+        let (hop, la) = (100, 150);
+        let mut s = Streamer::new(Counting(1000, 0), hop, la, 20);
+        let tone = |k: usize| 0.5 + 0.4 * (k as f32 * 0.37).sin();
+        // sound for 4.3 hops, a pause, then more
+        let sounds = |k: usize| !(430..1500).contains(&k);
+        let n = 20 * hop;
+        let x: Vec<f32> = (0..2 * n)
+            .map(|i| if sounds(i / 2) { tone(i) } else { 0.0 })
+            .collect();
+        let (mut y, mut runs) = (Vec::new(), Vec::new());
+        for c in x.chunks(2 * hop) {
+            let st = s.process(c).unwrap();
+            y.extend(st.mix(1.0, 1.0, &[]));
+            runs.push(s.ran());
+        }
+        for i in 0..2 * (n - la) {
+            assert!((y[i + 2 * la] - x[i]).abs() < 1e-6, "frame {}", i / 2);
+        }
+        let pause = 2 * (700 + la)..2 * (1500 + la);
+        assert!(y[pause].iter().all(|v| *v == 0.0));
+        assert!(runs[7..15].iter().all(|r| !r), "{runs:?}");
     }
 
     /// Two "stems": a quarter and half of the mix.
@@ -281,5 +327,26 @@ mod tests {
         for i in 0..(2 * n - d) {
             assert!((y[i + d] - x[i]).abs() < 1e-6, "mismatch at {i}");
         }
+    }
+
+    /// The models timed on an RTX 4060 (3 s window, 1.5 s of lookahead).
+    #[test]
+    fn the_hop_fits_the_run() {
+        assert_eq!(hop_for(0.844, 1.0, 1.5), 1.0); // bass, vocals and the piano's two
+        assert_eq!(hop_for(1.08, 1.0, 1.5), 1.3); // every instrument
+        assert_eq!(hop_for(1.4, 1.0, 1.5), 1.5); // all there's room for
+        assert_eq!(hop_for(2.1, 1.0, 1.5), 1.0); // on a CPU: no hop would do
+        assert_eq!(hop_for(1.08, 2.0, 1.5), 2.0); // as asked (`wrap_hop` refuses it)
+    }
+
+    /// The Android app sizes its buffers by a copy of the number.
+    #[test]
+    fn android_has_the_same_limit() {
+        let kt = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/android/app/src/main/kotlin/org/stemflow/app/Native.kt"
+        );
+        let kt = std::fs::read_to_string(kt).unwrap();
+        assert!(kt.contains(&format!("const val MAX_EXTRAS = {MAX_EXTRAS}\n")));
     }
 }

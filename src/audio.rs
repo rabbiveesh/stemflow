@@ -12,6 +12,8 @@ mod pulse;
 mod resample;
 #[cfg(windows)]
 pub mod wasapi;
+#[cfg(any(target_os = "macos", test))]
+mod watch;
 #[cfg(target_os = "macos")]
 use coreaudio as backend;
 #[cfg(target_os = "linux")]
@@ -21,11 +23,12 @@ use wasapi as backend;
 
 use crate::control::{Control, Gains, MAX_EXTRAS};
 use crate::model::{Separator, SAMPLE_RATE};
+use crate::pace::Pace;
 use crate::stream::{Stems, Streamer};
 use anyhow::Result;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// Blocking source of interleaved 44.1 kHz stereo, about 20 ms per call.
 pub trait Capture: Send {
@@ -58,11 +61,34 @@ pub struct Io {
 pub fn open(grab: &str, output: Option<String>, name: &str) -> Result<Io> {
     // Keep the device buffer small and the jitter buffer in the player instead, so
     // the mix levels (applied as samples leave for the device) change within ~0.1 s.
-    backend::open(grab, output, name, 5 * BLOCK)
+    backend::open(grab, output, name, DEVICE_LAG)
 }
 
 /// The player's block: 20 ms.
 const BLOCK: usize = SAMPLE_RATE as usize / 50;
+
+/// Times the device we play to went away (headphones disconnected). `live` pauses the
+/// music then, rather than carry on out loud on whatever output is next.
+static OUTPUTS_GONE: AtomicU32 = AtomicU32::new(0);
+
+/// Pause the captured app each time the output goes away.
+fn pause_when_output_goes(deck: Option<Arc<crate::loopdeck::Deck>>, grab: &str) {
+    let grab = grab.to_string();
+    let mut seen = OUTPUTS_GONE.load(Ordering::Relaxed);
+    std::thread::spawn(move || loop {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        let n = OUTPUTS_GONE.load(Ordering::Relaxed);
+        if n != std::mem::replace(&mut seen, n) {
+            eprintln!("stemflow: the output device went away: pausing");
+            match &deck {
+                Some(d) => d.output_gone(),
+                None => {
+                    crate::source::for_app(&grab).pause();
+                }
+            }
+        }
+    });
+}
 
 static BEFORE_EXIT: std::sync::OnceLock<Box<dyn Fn() + Send + Sync>> = std::sync::OnceLock::new();
 
@@ -138,6 +164,32 @@ pub fn passthrough(grab: &str, output: Option<String>, seconds: Option<f32>) -> 
 
 pub type Live = Streamer<Box<dyn Separator + Send>>;
 
+/// Stem frames the player waits for before it starts (again).
+fn refill(hop: usize, slack: f32) -> usize {
+    hop + (slack * SAMPLE_RATE as f32) as usize
+}
+
+/// Seconds from the source to the speakers once playing, if it starts in silence (no
+/// model runs yet): stems come a whole hop at a time, so the wait for `refill` ends
+/// with a hop, and the device's buffer fills out of that. Starting in the middle of a
+/// song adds the model's run time. From there on it's measured (`crate::pace`).
+pub fn start_lag(hop: usize, delay: usize, slack: f32) -> f64 {
+    let wait = refill(hop, slack).div_ceil(hop) * hop;
+    (wait + delay) as f64 / SAMPLE_RATE as f64
+}
+
+/// One hop from the worker to the player.
+struct Hop {
+    stems: Stems,
+    /// They are the plain mix (stems only when looping).
+    plain: bool,
+    /// When the newest input frame was captured, and how far the stems trail it.
+    at: Instant,
+    trail: usize,
+    /// The first since the worker was away on a model switch or a loop to separate.
+    fresh: bool,
+}
+
 /// `load` builds the streamer for a model id when the menu switches models.
 #[allow(clippy::too_many_arguments)]
 pub fn live(
@@ -150,38 +202,55 @@ pub fn live(
     slack: f32,
     load: impl Fn(&str) -> Result<(Live, &'static str, Vec<&'static str>)>,
 ) -> Result<()> {
+    let mut io = open(grab, output, ctl.target())?;
+    let running = Arc::new(AtomicBool::new(true));
+    let cleanup = std::mem::replace(&mut io.cleanup, Box::new(|| {}));
+    on_ctrlc(running.clone(), cleanup)?;
+    pause_when_output_goes(deck.clone(), grab);
+    run(io, running, st, ctl, beats, deck, slack, load)
+}
+
+/// `live` on an open route, until its capture ends.
+#[allow(clippy::too_many_arguments)]
+fn run(
+    io: Io,
+    running: Arc<AtomicBool>,
+    st: Live,
+    ctl: Arc<Control>,
+    beats: Option<Arc<crate::beats::Tracker>>,
+    deck: Option<Arc<crate::loopdeck::Deck>>,
+    slack: f32,
+    load: impl Fn(&str) -> Result<(Live, &'static str, Vec<&'static str>)>,
+) -> Result<()> {
     let mut st = Some(st);
     let Io {
         mut capture,
         mut playback,
         mut regrab,
-        cleanup,
+        cleanup: _,
         route,
         output,
         hint,
-    } = open(grab, output, ctl.target())?;
-    let running = Arc::new(AtomicBool::new(true));
-    on_ctrlc(running.clone(), cleanup)?;
-    let hop = st.as_ref().unwrap().hop;
+    } = io;
+    let mut hop = st.as_ref().unwrap().hop; // the running model's
     let block = BLOCK;
     eprintln!(
         "stemflow: {route} -> {} -> {output}; latency ≈ {:.1}s (Ctrl-C to stop)",
         ctl.target(),
-        (st.as_ref().unwrap().latency() as f32 / SAMPLE_RATE as f32) + slack
+        start_lag(hop, st.as_ref().unwrap().delay(), slack)
     );
     if let Some(h) = hint {
         eprintln!("  {h}");
     }
 
     // capture -> worker -> playback, each on its own thread.
-    let (tx_in, rx_in) = mpsc::channel::<Vec<f32>>();
-    // stems, and whether they are the plain mix (stems only when looping)
-    let (tx_out, rx_out) = mpsc::channel::<(Stems, bool)>();
+    let (tx_in, rx_in) = mpsc::channel::<(Instant, Vec<f32>)>();
+    let (tx_out, rx_out) = mpsc::channel::<Hop>();
     let r = running.clone();
     std::thread::spawn(move || {
         while r.load(Ordering::Relaxed) {
             let Ok(v) = capture.read() else { break };
-            if tx_in.send(v).is_err() {
+            if tx_in.send((Instant::now(), v)).is_err() {
                 break;
             }
         }
@@ -198,7 +267,9 @@ pub fn live(
     let (pbeats, pdelay) = (beats.clone(), delay.clone());
     let pctl = ctl.clone();
     let pdeck = deck.clone();
-    let refill = hop + (slack * SAMPLE_RATE as f32) as usize;
+    // follows the hop when the model is switched
+    let wait = Arc::new(AtomicUsize::new(refill(hop, slack)));
+    let pwait = wait.clone();
     let player = std::thread::spawn(move || -> Result<()> {
         use mpsc::{RecvTimeoutError, TryRecvError};
         // bass, band and the extra stems (all zero past the model's)
@@ -209,6 +280,7 @@ pub fn live(
         let mut g = pctl.all_gains();
         let mut out = vec![0f32; 2 * block];
         let mut lim = Limiter::new();
+        let mut hush = Hush::new(OUTPUTS_GONE.load(Ordering::Relaxed), Instant::now());
         let mut played = 0i64; // stem frames played: input frame (played - delay)
                                // a loop block plus the limiter's lookahead, and its click
         let (mut lb, mut lr, mut lc) = (
@@ -218,6 +290,13 @@ pub fn live(
         );
         let mut ls: Vec<Vec<f32>> = vec![vec![0f32; 4 * block]; MAX_EXTRAS];
         let mut looping = false; // the last block came from the looper
+        let t0 = Instant::now();
+        let secs = |t: Instant| match t.checked_duration_since(t0) {
+            Some(d) => d.as_secs_f64(),
+            None => -(t0 - t).as_secs_f64(),
+        };
+        let device = Duration::from_secs_f64(DEVICE_LAG as f64 / SAMPLE_RATE as f64);
+        let mut pace = Pace::new(SAMPLE_RATE, DEVICE_LAG as f64 / SAMPLE_RATE as f64);
         if let Some(d) = &pdeck {
             d.set_lag(DEVICE_LAG as i64);
         }
@@ -229,6 +308,7 @@ pub fn live(
             // `refill` would spin here forever without playing.
             let avail = bass.len() / 2 - pos;
             if buffering || avail < 2 * block {
+                let asked = Instant::now();
                 let next = if !looping && (buffering || avail < block) {
                     match rx_out.recv_timeout(std::time::Duration::from_millis(200)) {
                         Ok(st) => Some(st),
@@ -242,7 +322,15 @@ pub fn live(
                         Err(TryRecvError::Disconnected) => return Ok(()),
                     }
                 };
-                if let Some((st, plain)) = next {
+                if let Some(h) = next {
+                    // Another model's first stems, and the device has run (nearly) dry
+                    // waiting for them: start over with a margin, as after running dry.
+                    // Without one, each run a little longer than the last is heard.
+                    if h.fresh && !looping && asked.elapsed() > device / 2 {
+                        buffering = true;
+                    }
+                    let (st, plain) = (h.stems, h.plain);
+                    pace.arrived(st.band.len() / 2, secs(h.at), h.trail, h.fresh);
                     // every live block goes into the loop buffer, played or not
                     if let Some(d) = &pdeck {
                         let ex: Vec<&[f32]> = st.extra.iter().map(|v| &v[..]).collect();
@@ -275,6 +363,7 @@ pub fn live(
                     .read(&mut lb, &mut lr, &mut ls, &mut lc, 2 * block, block)
             });
             looping = src.is_some();
+            let live = (!looping).then_some(played);
             // The plain mix (not separated: stems only when looping) plays as it is,
             // from the band's place.
             if let Some(d) = &pdeck {
@@ -300,7 +389,7 @@ pub fn live(
                 d.set_heard(at - DEVICE_LAG as i64);
             } else {
                 if buffering {
-                    if avail < refill {
+                    if avail < pwait.load(Ordering::Relaxed) {
                         continue;
                     }
                     buffering = false;
@@ -328,19 +417,40 @@ pub fn live(
                 pos += block;
             }
             g = target;
-            // (folding can only lower the peak: after the limiter is fine)
+            // (before hushing: music we silence ourselves isn't a dropout)
+            let sounding = out.iter().any(|x| x.abs() > crate::pace::SILENCE);
+            let sounds = hush.apply(
+                OUTPUTS_GONE.load(Ordering::Relaxed),
+                &mut out,
+                Instant::now(),
+            );
+            let b = pace.write(secs(Instant::now()), block, sounding, live, None);
+            if let Some(s) = b.lag {
+                pctl.set_lag(s);
+            }
+            if let Some(s) = b.dropout {
+                let n = pctl.dropouts.fetch_add(1, Ordering::Relaxed) + 1;
+                eprintln!("warning: dropout {n}: {s:.2}s of silence");
+                pctl.touch();
+            }
             playback.write(&out)?;
+            if sounds {
+                hush.sounded(Instant::now()); // (a write can wait long for a device)
+            }
+            pace.written(secs(Instant::now()));
         }
     });
 
-    let hop_s = hop as f32 / SAMPLE_RATE as f32;
+    let mut hop_s = hop as f32 / SAMPLE_RATE as f32;
     let mut pending: Vec<f32> = Vec::new();
     let mut last_grab = Instant::now();
     let mut out_frames = 0i64; // stem frames sent to the player: the buffer's frames
     let mut capturing = false; // sending the plain mix (stems only when looping)
-    for v in &rx_in {
+    let mut fresh = false; // the worker was away: see `Hop`
+    for (mut at, v) in &rx_in {
         pending.extend(v);
         if let Some(id) = ctl.take_request() {
+            fresh = true;
             if let Some(d) = &deck {
                 d.cut("model switch");
             }
@@ -359,6 +469,11 @@ pub fn live(
                     load(&prev)?.0
                 }
             });
+            // It may need longer hops than the last one, or do with shorter.
+            hop = st.as_ref().unwrap().hop;
+            hop_s = hop as f32 / SAMPLE_RATE as f32;
+            wait.store(refill(hop, slack), Ordering::Relaxed);
+            ctl.set_hop(hop_s);
             // A loop that's playing is heard in the new model's stems too.
             if let (Some(d), Some(s)) = (&deck, st.as_mut()) {
                 match crate::looper::restem(&d.looper, s, true) {
@@ -368,7 +483,8 @@ pub fn live(
                 }
             }
             // Skip what queued up while loading, so the delay doesn't grow.
-            while let Ok(v) = rx_in.try_recv() {
+            while let Ok((t, v)) = rx_in.try_recv() {
+                at = t;
                 pending.extend(v);
             }
             let keep = pending.len().min(2 * hop);
@@ -379,6 +495,7 @@ pub fn live(
             let plain = d.stems_only();
             // A loop to separate: the parts of it still the plain mix.
             if plain && d.looper.restem_range(false).is_some() {
+                fresh = true;
                 let t = Instant::now();
                 match crate::looper::restem(&d.looper, st, false) {
                     Ok(_) => eprintln!(
@@ -417,6 +534,9 @@ pub fn live(
                 tr.push(&chunk);
             }
             out_frames += hop as i64;
+            // `at` is for the newest frame that's come in
+            let queued = pending.len() as f64 / 2.0 / SAMPLE_RATE as f64;
+            let at = at - Duration::from_secs_f64(queued);
             if capturing {
                 // capture only: the chunk to the buffer and the speakers as it is
                 let stems = Stems {
@@ -424,34 +544,38 @@ pub fn live(
                     band: chunk,
                     extra: Vec::new(),
                 };
-                if tx_out.send((stems, true)).is_err() {
-                    return player.join().unwrap();
-                }
-                continue;
-            }
-            // The app is paused (or between songs): silence, and leave the GPU alone.
-            // Exact zeros also tell the looper's tail where a pause is, to skip it.
-            if chunk.iter().all(|x| x.abs() < 1e-4) {
-                let z = vec![0f32; 2 * hop];
-                let stems = Stems {
-                    bass: z.clone(),
-                    band: z,
-                    extra: Vec::new(),
+                let h = Hop {
+                    stems,
+                    plain: true,
+                    at,
+                    trail: 0,
+                    fresh: std::mem::take(&mut fresh),
                 };
-                if tx_out.send((stems, false)).is_err() {
+                if tx_out.send(h).is_err() {
                     return player.join().unwrap();
                 }
                 continue;
             }
+            // (Silence too, when the app is paused or between songs: the end of what
+            // played is still in there. It leaves the GPU alone once that's out.)
             let t = Instant::now();
-            let out = st.process(&chunk)?;
+            let stems = st.process(&chunk)?;
             let dt = t.elapsed().as_secs_f32();
-            ctl.compute_us.store((dt * 1e6) as u64, Ordering::Relaxed);
+            if st.ran() {
+                ctl.compute_us.store((dt * 1e6) as u64, Ordering::Relaxed);
+            }
             if dt > hop_s {
                 ctl.overruns.fetch_add(1, Ordering::Relaxed);
                 eprintln!("warning: run took {dt:.2}s > hop {hop_s:.2}s");
             }
-            if tx_out.send((out, false)).is_err() {
+            let h = Hop {
+                stems,
+                plain: false,
+                at,
+                trail: st.delay(),
+                fresh: std::mem::take(&mut fresh),
+            };
+            if tx_out.send(h).is_err() {
                 return player.join().unwrap();
             }
         }
@@ -588,6 +712,101 @@ impl Limiter {
     }
 }
 
+/// After the output went away: silence in place of the seconds of music still on their
+/// way through the separator, so they don't come out of the next output while the app
+/// pauses. Ends once they are out and it's quiet, or after `MOST` for an app that can't
+/// be paused.
+struct Hush {
+    /// `OUTPUTS_GONE` as last seen.
+    seen: u32,
+    /// Blocks hushed so far, while hushing.
+    on: Option<usize>,
+    /// When something last sounded (before hushing).
+    last: Instant,
+}
+
+impl Hush {
+    /// More than the separator's delay and the buffers (blocks of 20 ms).
+    const LEAST: usize = 6 * 50;
+    const MOST: usize = 12 * 50;
+
+    fn new(seen: u32, now: Instant) -> Self {
+        Hush {
+            seen,
+            on: None,
+            last: now,
+        }
+    }
+
+    /// Silence `out` if it has to be; whether there was sound in it.
+    fn apply(&mut self, gone: u32, out: &mut [f32], now: Instant) -> bool {
+        let sounds = out.iter().any(|x| x.abs() > 1e-4);
+        if gone != std::mem::replace(&mut self.seen, gone) {
+            // quiet for as long already (paused long ago): nothing is on its way
+            let quiet = now.duration_since(self.last).as_secs_f32() * 50.0;
+            self.on = (sounds || quiet < Self::LEAST as f32).then_some(0);
+        }
+        if let Some(n) = &mut self.on {
+            *n += 1;
+            if *n > Self::MOST || (*n > Self::LEAST && !sounds) {
+                self.on = None;
+            } else {
+                out.fill(0.0);
+            }
+        }
+        sounds
+    }
+
+    fn sounded(&mut self, now: Instant) {
+        self.last = now;
+    }
+}
+
+#[cfg(test)]
+mod hush_tests {
+    use super::*;
+
+    /// The seconds at which something is heard, the output going away at 10 s and
+    /// `music` saying when there's music to play.
+    fn heard(secs: usize, music: impl Fn(f32) -> bool) -> Vec<f32> {
+        let t0 = Instant::now();
+        let mut h = Hush::new(0, t0);
+        let mut v = Vec::new();
+        for b in 0..secs * 50 {
+            let s = b as f32 / 50.0;
+            let now = t0 + std::time::Duration::from_secs_f32(s);
+            let mut out = [if music(s) { 0.5 } else { 0.0 }; 8];
+            if h.apply((s >= 10.0) as u32, &mut out, now) {
+                h.sounded(now);
+            }
+            if out[0] != 0.0 {
+                v.push(s);
+            }
+        }
+        v
+    }
+
+    #[test]
+    fn what_was_on_its_way_isnt_heard() {
+        // 4 s still come out; played again at 20 s
+        let v = heard(30, |s| s < 14.0 || s >= 20.0);
+        assert!(v.iter().all(|s| *s < 10.0 || *s >= 20.0));
+        assert!(v.contains(&9.98) && v.contains(&20.0));
+    }
+
+    #[test]
+    fn music_started_after_a_long_pause_is_heard_from_its_start() {
+        let v = heard(30, |s| s < 2.0 || s >= 10.5);
+        assert!(v.contains(&10.5), "{:?}", &v[90..110]);
+    }
+
+    #[test]
+    fn an_app_that_wont_pause_comes_back() {
+        let v = heard(30, |_| true);
+        assert!(!v.contains(&21.9) && v.contains(&22.1));
+    }
+}
+
 #[cfg(test)]
 mod limiter_tests {
     use super::*;
@@ -607,5 +826,229 @@ mod limiter_tests {
             assert!(peak <= Limiter::CEIL + 1e-4, "block {b}: {peak}");
         }
         assert!(lim.g > 0.999, "recovered to {}", lim.g);
+    }
+}
+
+/// The whole of live mode on a made-up source and speaker, in real time (at a tenth of
+/// the usual hop): what goes in, and when each frame of it is heard.
+#[cfg(test)]
+mod live_tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    const RATE: f64 = SAMPLE_RATE as f64;
+    /// 0.2 s hops, 0.3 s of lookahead.
+    const HOP: usize = SAMPLE_RATE as usize / 5;
+    const AHEAD: usize = HOP * 3 / 2;
+
+    /// Plays `x` as an app would, a block every 20 ms from `t0`, then ends.
+    struct Source {
+        t0: Instant,
+        x: Vec<f32>,
+        pos: usize,
+    }
+    impl Capture for Source {
+        fn read(&mut self) -> Result<Vec<f32>> {
+            let to = (self.pos + 2 * BLOCK).min(self.x.len());
+            anyhow::ensure!(to > self.pos, "the end");
+            wait_until(self.t0 + Duration::from_secs_f64(to as f64 / 2.0 / RATE));
+            let v = self.x[self.pos..to].to_vec();
+            self.pos = to;
+            Ok(v)
+        }
+    }
+
+    fn wait_until(t: Instant) {
+        std::thread::sleep(t.saturating_duration_since(Instant::now()));
+    }
+
+    /// Everything played: when each block was heard, and its left channel.
+    type Heard = Arc<Mutex<Vec<(Instant, Vec<f32>)>>>;
+
+    /// A device with a buffer of `DEVICE_LAG`.
+    struct Speaker {
+        free: Instant,
+        heard: Heard,
+    }
+    impl Playback for Speaker {
+        fn write(&mut self, x: &[f32]) -> Result<()> {
+            let starts = self.free.max(Instant::now());
+            self.free = starts + Duration::from_secs_f64(x.len() as f64 / 2.0 / RATE);
+            let left = x.iter().step_by(2).copied().collect();
+            self.heard.lock().unwrap().push((starts, left));
+            wait_until(self.free - Duration::from_secs_f64(DEVICE_LAG as f64 / RATE));
+            Ok(())
+        }
+    }
+
+    /// The mix as "bass"; runs take 100 ms, but run `slow.0` takes `slow.1`.
+    struct Slow {
+        runs: usize,
+        slow: (usize, u64),
+    }
+    impl Separator for Slow {
+        fn window_len(&self) -> usize {
+            SAMPLE_RATE as usize
+        }
+        fn separate(&mut self, mix: &[f32]) -> Result<Vec<f32>> {
+            self.runs += 1;
+            let slow = self.runs == self.slow.0;
+            std::thread::sleep(Duration::from_millis(if slow { self.slow.1 } else { 100 }));
+            Ok(mix.to_vec())
+        }
+    }
+
+    /// The mix as "bass"; runs take 250 ms, but the third and fourth 20 and 40 ms more,
+    /// as they do on a busy machine.
+    struct Big(usize);
+    impl Separator for Big {
+        fn window_len(&self) -> usize {
+            SAMPLE_RATE as usize
+        }
+        fn separate(&mut self, mix: &[f32]) -> Result<Vec<f32>> {
+            self.0 += 1;
+            let more = [0, 0, 20, 40].get(self.0 - 1).unwrap_or(&0);
+            std::thread::sleep(Duration::from_millis(250 + more));
+            Ok(mix.to_vec())
+        }
+    }
+
+    /// Seconds of sound the listener got, when each source frame was heard (seconds
+    /// after it played; frames are told apart by their level), and the controls.
+    fn listen(secs: f64, sounds: impl Fn(f64) -> bool, slow: (usize, u64)) -> Run {
+        listen_switching(secs, sounds, slow, None)
+    }
+
+    /// ...asking for another model at `switch.0` seconds, whose runs take 0.25 s and
+    /// whose hop is `switch.1`.
+    fn listen_switching(
+        secs: f64,
+        sounds: impl Fn(f64) -> bool,
+        slow: (usize, u64),
+        switch: Option<(f64, usize)>,
+    ) -> Run {
+        let n = (secs * RATE) as usize;
+        // a slow ramp: the level says which frame it is
+        let level = |k: usize| 0.1 + 0.8 * k as f32 / n as f32;
+        let x: Vec<f32> = (0..2 * n)
+            .map(|i| {
+                if sounds(i as f64 / 2.0 / RATE) {
+                    level(i / 2)
+                } else {
+                    0.0
+                }
+            })
+            .collect();
+        let heard = Heard::default();
+        let t0 = Instant::now();
+        let io = Io {
+            capture: Box::new(Source { t0, x, pos: 0 }),
+            playback: Box::new(Speaker {
+                free: t0,
+                heard: heard.clone(),
+            }),
+            regrab: Box::new(|| {}),
+            cleanup: Box::new(|| {}),
+            route: "test".into(),
+            output: "test".into(),
+            hint: None,
+        };
+        let ctl = Control::new("bass", 1.0, 1.0);
+        let sep: Box<dyn Separator + Send> = Box::new(Slow { runs: 0, slow });
+        let st = Streamer::new(sep, HOP, AHEAD, HOP / 10);
+        let running = Arc::new(AtomicBool::new(true));
+        if let Some((at, _)) = switch {
+            let c = ctl.clone();
+            std::thread::spawn(move || {
+                wait_until(t0 + Duration::from_secs_f64(at));
+                c.request_model("big", "Big");
+            });
+        }
+        run(io, running, st, ctl.clone(), None, None, 0.06, |_| {
+            let (_, hop) = switch.ok_or_else(|| anyhow::anyhow!("no other model"))?;
+            let sep: Box<dyn Separator + Send> = Box::new(Big(0));
+            Ok((Streamer::new(sep, hop, AHEAD, HOP / 10), "bass", Vec::new()))
+        })
+        .unwrap();
+        std::thread::sleep(Duration::from_millis(600)); // the player's own queue
+        let heard = heard.lock().unwrap();
+        let mut lags = Vec::new();
+        for (t, b) in heard.iter() {
+            for (i, v) in b.iter().enumerate().filter(|(_, v)| **v > 0.05) {
+                let played = (v - 0.1) as f64 / 0.8 * n as f64 / RATE;
+                let at = (*t - t0).as_secs_f64() + i as f64 / RATE;
+                lags.push((played, at - played));
+            }
+        }
+        Run { lags, ctl }
+    }
+
+    struct Run {
+        /// For each frame heard: when the source played it, and how much later it was heard.
+        lags: Vec<(f64, f64)>,
+        ctl: Arc<Control>,
+    }
+
+    #[test]
+    fn a_song_is_heard_to_its_end_and_the_lag_shown_is_the_lag() {
+        // sound from 0.5 to 1.47 s, silence, and another song from 2.6 s
+        let r = listen(3.6, |t| (0.5..1.47).contains(&t) || t > 2.6, (0, 0));
+        let first: Vec<_> = r.lags.iter().filter(|l| l.0 < 2.0).collect();
+        let sound = first.len() as f64 / RATE;
+        assert!((sound - 0.97).abs() < 0.002, "{sound} s of 0.97 heard");
+        // two hops and the lookahead
+        let want = start_lag(HOP, AHEAD, 0.06);
+        assert!((want - 0.7).abs() < 1e-3);
+        for (at, lag) in &r.lags {
+            assert!((lag - want).abs() < 0.06, "{at}: {lag}, not {want}");
+        }
+        assert!((r.ctl.lag() - want).abs() < 0.06, "shown: {}", r.ctl.lag());
+        assert_eq!(r.ctl.dropouts.load(Ordering::Relaxed), 0);
+    }
+
+    /// A model too slow for the first one's hop, switched to while playing: with its own
+    /// hop it keeps up.
+    #[test]
+    fn a_bigger_model_takes_longer_hops() {
+        // The player had time in hand from a longer first run, so the new model's first
+        // stems come before it has given up on them (the second), or after.
+        std::thread::scope(|s| {
+            for first in [100, 130] {
+                s.spawn(move || switches_to_longer_hops(first));
+            }
+        });
+    }
+
+    fn switches_to_longer_hops(first: u64) {
+        let hop = HOP * 7 / 4; // 0.35 s
+        let r = listen_switching(4.5, |_| true, (1, first), Some((1.0, hop)));
+        assert!((r.ctl.hop() - 0.35).abs() < 1e-3, "{}", r.ctl.hop());
+        assert_eq!(r.ctl.overruns.load(Ordering::Relaxed), 0);
+        // at most the gap of the switch itself, and then a steady delay
+        let n = r.ctl.dropouts.load(Ordering::Relaxed);
+        assert!(n <= 1, "first run {first} ms: {n} dropouts");
+        let late: Vec<f64> = r.lags.iter().filter(|l| l.0 > 2.5).map(|l| l.1).collect();
+        let (min, max) = late
+            .iter()
+            .fold((f64::MAX, 0f64), |(a, b), l| (a.min(*l), b.max(*l)));
+        assert!(
+            late.len() > RATE as usize && max - min < 0.06,
+            "first run {first} ms: {min} {max}"
+        );
+    }
+
+    #[test]
+    fn a_dropout_is_a_silence_not_a_slow_run() {
+        // over the hop, but the buffer covers it (started mid-song, it has the first
+        // run's time in hand as well as a hop)
+        let r = listen(2.0, |_| true, (5, 215));
+        assert_eq!(r.ctl.overruns.load(Ordering::Relaxed), 1);
+        assert_eq!(r.ctl.dropouts.load(Ordering::Relaxed), 0);
+        // far over: heard once, and everything after it comes later
+        let r = listen(3.0, |_| true, (5, 700));
+        assert_eq!(r.ctl.dropouts.load(Ordering::Relaxed), 1);
+        let last = r.lags.last().unwrap().1;
+        assert!(last > start_lag(HOP, AHEAD, 0.06) + 0.4, "{last}");
+        assert!((r.ctl.lag() - last).abs() < 0.06, "{} {last}", r.ctl.lag());
     }
 }

@@ -727,7 +727,7 @@
             {
               "kind": "text",
               "style": "small",
-              "text": "spotify · 2.8 s behind · model 0.33 s of 1.0 s"
+              "text": "spotify · 3.6 s behind · model 0.33 s of 1.0 s"
             }
           ]
         }
@@ -1730,7 +1730,7 @@
             {
               "kind": "text",
               "style": "small",
-              "text": "spotify · 2.8 s behind · model 0.33 s of 1.0 s"
+              "text": "spotify · 3.6 s behind · model 0.33 s of 1.0 s"
             }
           ]
         }

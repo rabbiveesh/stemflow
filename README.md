@@ -51,10 +51,13 @@ cargo build --release --features cuda
 Press play in Spotify. stemflow moves Spotify's stream into its sink, and Ctrl-C
 removes the sink, which puts Spotify back on your normal output.
 
+If the output disappears while it plays (your buds disconnect), stemflow pauses the music
+instead of carrying on through the speakers.
+
 | flag | default | |
 |---|---|---|
 | `--grab NAME` | `spotify` | which app's streams to capture (substring of the app name) |
-| `--hop S` | `1.0` | seconds of new audio per model run; compute must stay under this |
+| `--hop S` | `1.0` | seconds of new audio per model run; compute must stay under this. Live, a model that needs longer gets longer |
 | `--lookahead S` | `1.5` | future context per sample; more = cleaner but laggier |
 | `--balance B` | last used, else `-1` | one line: `-1` bass solo, `0` full mix, `1` no bass (play-along) |
 | `--bass P` / `--band P` | | set each level separately, in % of how loud it sounds (50 = half as loud) |
@@ -62,7 +65,11 @@ removes the sink, which puts Spotify back on your normal output.
 | `--output SINK` | default sink | where the bass plays |
 | `--target STEM` | `bass` | the stem solo / full / remove act on: `vocals` (karaoke), `other`, `piano`, `lead_piano`, `comp_piano`, `guitar`, `lead_guitar`, `rhythm_guitar`, `drums` (`bsrofo` or `demucs`, and that stem's model file) |
 
-Latency is roughly lookahead + hop + 0.3 s of buffer, so about 2.8 s by default.
+Latency is about 3.5 s by default: lookahead (1.5) + two hops (2.0, as playback waits
+for a second one before it starts). Started in the middle of a song, the model's first
+run (0.3 s or so) comes on top, and the sound hardware always adds a little. The menu
+shows it as measured while playing (without the hardware's part), and counts as dropouts
+the silences you actually heard.
 Level changes are applied as audio leaves for the speakers, so they're heard within
 about 0.1 s. The last mix is remembered in `~/.local/state/stemflow/mix.json`.
 
@@ -140,6 +147,24 @@ head on SW's own last layers. Export and verify as for the guitar, e.g.
 ```
 
 For the phone, `android/tools/export_bsrofo_litert.py` takes the same `--finetune`.
+
+### Every instrument at once
+
+A model holds up to eight stems, which is every instrument: bass, vocals, drums, lead and
+rhythm guitar, piano lead and chords, and the rest. `--finetune` goes in once per fine-tune,
+and each adds its own retrained layers after the ones it shares with SW:
+
+```bash
+(cd tools && .venv/bin/python -I export_bsrofo.py ../models/ext/bsrofo ../models \
+  bass,vocals,drums,lead_guitar,rhythm_guitar,lead_piano,comp_piano,other \
+  --finetune <guitar heads.pt> --finetune <piano heads.pt>)
+```
+
+The Core ML and phone exporters take the same arguments. The menu calls it "every instrument";
+it runs when no smaller model has all the instruments you've split out. On an RTX 4060 laptop a
+run takes 1.08 s (0.84 s for bass, vocals and the piano's two), so stemflow gives it 1.3 s of
+music at a time, for about 0.6 s more delay. The loop buffer keeps
+every stem, so with this model it takes about 240 MB (130 MB with four stems).
 
 ### Beat click
 
@@ -258,6 +283,9 @@ cargo build --release -p stemflow -p stemflow-tray
   Screen & System Audio Recording.
 - `--grab` matches the bundle id or executable name (`spotify` catches Spotify's
   audio helper). `--output` takes a device name or UID.
+- Without `--output` it plays to the Mac's current output and follows it when it changes.
+  If the app plays but stemflow hears nothing for about 6 s (after a sleep, say), it
+  reopens its route by itself and logs why.
 - Audio runs at the output device's rate (often 48 kHz) and is resampled to and from
   44.1 kHz around the pipeline.
 - `--device coreml` hands what Core ML can run to the GPU / Neural Engine. The first
