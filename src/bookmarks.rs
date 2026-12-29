@@ -254,6 +254,9 @@ pub fn state_dir() -> Option<PathBuf> {
     if let Some(d) = STATE_DIR.get() {
         return Some(d.clone());
     }
+    // No test may touch the person's own mix, model and loops, asked for or not.
+    #[cfg(test)]
+    use_test_state_dir();
     Some(state_home()?.join("stemflow"))
 }
 

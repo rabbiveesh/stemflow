@@ -811,7 +811,8 @@ pub fn open(grab: &str, output: Option<String>, _name: &str, play_frames: usize)
         // the one asked for, wait for it.
         let out = output_device(output.as_deref()).ok();
         let moved = match (&route, &out) {
-            (Some(r), Some(o)) => r.out != o.id,
+            // (or it was gone, if only between two looks, and came back as it was)
+            (Some(r), Some(o)) => r.out != o.id || lost.out.load(Ordering::Relaxed) == 0,
             _ => false,
         };
         if let Some(o) = out.filter(|_| (deaf || moved || route.is_none()) && !now.is_empty()) {
