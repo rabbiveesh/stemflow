@@ -47,9 +47,6 @@ const PAUSE_SLACK: usize = RATE * 3 / 2;
 /// Beat This! discards this many frames at either edge of a chunk.
 const BORDER: usize = 6;
 
-/// Audio the tail needs ahead of it to jump over a pause, beyond when the next block is due.
-const JUMP_MARGIN: i64 = RATE as i64 / 20;
-
 /// Values per frame, at most: target L R, band L R, then L R for each of a model's
 /// extra stems (`control::MAX_EXTRAS`; vocals with bass, ...). Target + band + extras is
 /// the mix. The buffers store only what the models so far needed (`Ring::ch`: 6 values,
@@ -453,8 +450,9 @@ fn clear_of_gaps(
     None
 }
 
-/// Audio the tail keeps ahead of it, beyond one arriving block, after running out.
-const TAIL_MARGIN: usize = 3 * RATE / 10;
+/// Audio the tail has in hand when it goes on after a pause or after running out, beyond
+/// when the next block is due: how late that block may come without a hole.
+const TAIL_MARGIN: usize = 3 * RATE / 20;
 
 /// Output frames per stretcher call.
 const STRETCH_BLOCK: usize = 512;
@@ -1547,10 +1545,14 @@ impl Looper {
         click[..n].fill(0.0);
         // Caught up with the newest audio: blocks would play as they arrive, and any
         // unevenness in their arrival would be heard. Wait for a margin once instead.
-        let margin = (ring.last_push + TAIL_MARGIN).max(n) as i64;
+        // (It has one when what's there lasts to when the next block is due, a block's
+        // length after the last one came, and `TAIL_MARGIN` more.)
         if st.seen != total {
             (st.seen, st.since_push) = (total, 0);
         }
+        let next = (ring.last_push as i64 - st.since_push).max(0);
+        let margin = (next + TAIL_MARGIN as i64).max(n as i64);
+        st.since_push += advance as i64;
         let ahead = total - c;
         if ahead < n as i64 {
             st.tail_wait = true;
@@ -1563,7 +1565,6 @@ impl Looper {
             return first;
         }
         st.tail_wait = false;
-        st.since_push += advance as i64;
         for i in 0..n {
             if i == advance {
                 st.tail = Some(c);
@@ -1578,9 +1579,7 @@ impl Looper {
                 st.scanned = j;
                 if j < total && j - c >= GAP_SKIP {
                     c = j; // sound again after a pause: jump over the pause
-                           // (the next block comes a block's length after the last one)
-                    let next = (ring.last_push as i64 - st.since_push).max(0);
-                    if total - c < next + JUMP_MARGIN {
+                    if total - c < margin {
                         // Too little of it yet to go on without a hole: wait here.
                         // (Before `advance`, the next block looks again.)
                         st.tail_wait = i < advance;
@@ -2046,8 +2045,18 @@ mod tests {
         l.read(&mut b, &mut r, &mut [], &mut c, n, n);
         assert!(b.iter().all(|&v| v == 0.0));
         l.push(&mk(RATE / 2, 0.25), &mk(RATE / 2, 0.0), &[]);
-        let at = l.read(&mut b, &mut r, &mut [], &mut c, n, n).unwrap();
+        // (as soon as it has `TAIL_MARGIN` in hand, not a whole arriving block)
+        let mut waited = 0;
+        let at = loop {
+            let at = l.read(&mut b, &mut r, &mut [], &mut c, n, n).unwrap();
+            if b.iter().any(|&v| v != 0.0) {
+                break at;
+            }
+            waited += n;
+            assert!(waited < 2 * RATE, "it never plays on");
+        };
         assert!(at >= RATE as i64, "still before the pause: {at}");
+        assert!(waited <= TAIL_MARGIN + n, "waited {waited} frames");
         assert!(
             b.iter().all(|&v| (v - 0.25).abs() < 1e-3),
             "first {:?}",

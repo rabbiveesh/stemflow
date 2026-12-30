@@ -1074,13 +1074,28 @@ mod live_tests {
     /// way is heard, once, and what follows without a hole.
     #[test]
     fn a_pause_in_the_player_is_heard_at_once() {
+        pauses_and_plays_on((0, 0));
+    }
+
+    /// A run that comes late while what was buffered plays on isn't heard: there's a
+    /// margin, as live has (a busy Mac, 2026-12-30: 70 ms late, 0.36 s of silence).
+    #[test]
+    fn a_late_run_after_a_pause_is_not_heard() {
+        std::thread::scope(|s| {
+            for run in [10, 12, 15, 18] {
+                s.spawn(move || pauses_and_plays_on((run, 170)));
+            }
+        });
+    }
+
+    fn pauses_and_plays_on(slow: (usize, u64)) {
         let deck = |t0| {
             let l = crate::looper::Looper::new(Box::new(NoNet));
             let d = crate::loopdeck::Deck::new(l, Box::new(Remote(t0)), Box::new(|| {}));
             d.watch(Duration::from_secs(2));
             Some(d)
         };
-        let r = listen_to(7.0, |t| !PAUSED.contains(&t), (0, 0), None, deck);
+        let r = listen_to(7.0, |t| !PAUSED.contains(&t), slow, None, deck);
         let heard_at = |l: &(f64, f64)| l.0 + l.1;
         let before: Vec<_> = r.lags.iter().filter(|l| heard_at(l) < 2.5).collect();
         let stopped = before.iter().map(|l| heard_at(l)).fold(0.0, f64::max);
