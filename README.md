@@ -73,6 +73,23 @@ the silences you actually heard.
 Level changes are applied as audio leaves for the speakers, so they're heard within
 about 0.1 s. The last mix is remembered in `~/.local/state/stemflow/mix.json`.
 
+### Pause and the media keys
+
+Pause the music any way you like: a media key, your buds, the player's own button, or
+stemflow's. What you hear stops at once, not when the pause has come through a few seconds
+later, and play carries on from there, with what was already buffered. If you skip or seek
+while it's paused, what was buffered is dropped.
+
+While a loop plays, the same key pauses the loop where it is, and plays it on. The player is
+paused under a loop, so pressing Play in the player itself does that too; **Live** (or picking
+another song) is the way out of the loop.
+
+stemflow doesn't grab the keys on a computer. They go to the player as always, and stemflow hears
+the player fall silent (or start) and asks it whether it was paused. On the phone, Android
+gives the headphones' buttons to the app that last started playing, so during a loop
+stemflow takes them itself (it needs notification access for that). This all comes with
+the loop deck, so it needs the beat model (see [Beat click](#beat-click)).
+
 ### Karaoke and other stems
 
 `--target vocals` swaps BS-RoFormer SW's bass head for its vocals head. Everything

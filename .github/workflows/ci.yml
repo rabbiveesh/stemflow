@@ -27,7 +27,10 @@ jobs:
       - run: cargo clippy --all-targets -- -D warnings
       # The CUDA path is compile-checked only; there's no GPU on the runner.
       - run: cargo clippy --all-targets --features cuda -- -D warnings
-      - run: cargo test --release
+      # Every test, in two goes: the live ones play in real time, so they don't
+      # share the runner with the simulated sessions, which keep it busy.
+      - run: cargo test --release -- --skip live_tests
+      - run: cargo test --release live_tests
 
   android:
     # The app's Rust core and Kotlin, without the NDK or the SDK: the core is checked
@@ -117,7 +120,10 @@ jobs:
       - run: cargo clippy --all-targets -- -D warnings
       # The CUDA path is compile-checked only, as on Linux.
       - run: cargo clippy --all-targets --features cuda -- -D warnings
-      - run: cargo test --release
+      # Every test, in two goes: the live ones play in real time, so they don't
+      # share the runner with the simulated sessions, which keep it busy.
+      - run: cargo test --release -- --skip live_tests
+      - run: cargo test --release live_tests
       # The tray app, and pictures of its windows (drawn by Windows' software DirectX).
       - run: cargo clippy -p stemflow-tray --all-targets -- -D warnings
       - run: cargo test -p stemflow-tray -- --include-ignored
@@ -223,7 +229,10 @@ jobs:
           components: clippy
       - uses: Swatinem/rust-cache@v2
       - run: cargo clippy --all-targets -- -D warnings
-      - run: cargo test --release
+      # Every test, in two goes: the live ones play in real time, so they don't
+      # share the runner with the simulated sessions, which keep it busy.
+      - run: cargo test --release -- --skip live_tests
+      - run: cargo test --release live_tests
       - name: Menu bar app compiles
         run: swiftc -typecheck macos/StemflowBar/*.swift
       # The mixer and the loop window drawn from tools/ui-demo.json, to look at.

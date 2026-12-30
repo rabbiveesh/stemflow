@@ -7,7 +7,7 @@
 //! event is matched against them, so a mode that ignores an event says so. The rules
 //! that kept breaking when they were spread over threads live in one place each:
 //! - what the player does that we didn't ask for (`external`): another song, a seek,
-//!   pause or play from the player's own controls;
+//!   pause or play from the player's own controls, or a media key;
 //! - what plays while a loop waits for the player (`Work`): replacing it calls the old
 //!   wait off, and a wait that ends one way or another leaves the player paused.
 
@@ -164,7 +164,13 @@ enum Mode {
     Live,
     /// Finding the bars for a new loop: `asked` is what the job looks for, `bars`
     /// what the loop is to be (pressed again for fewer meanwhile).
-    Finding { job: u64, asked: usize, bars: usize },
+    /// (`paused` meanwhile: the loop waits for play).
+    Finding {
+        job: u64,
+        asked: usize,
+        bars: usize,
+        paused: bool,
+    },
     /// A loop plays.
     Looping { work: Work },
     /// A bookmark is on its way: the player goes there, then the loop is laid.
@@ -259,7 +265,7 @@ enum External {
     /// It jumped within the song.
     Seeked,
     Paused,
-    /// Played while we held it paused for a loop.
+    /// Played while we held it paused for a loop: a media key, say.
     Played,
 }
 
@@ -288,6 +294,14 @@ pub struct Core {
     paused: bool,
     /// It wouldn't pause (no remote control): don't keep asking.
     cant_pause: bool,
+    /// We asked it to pause, and it hasn't said yet that it has.
+    pausing: bool,
+    /// It played its last song to the end (it says it's paused then, too).
+    ended: bool,
+    /// Paused while live: what was the newest input frame then, and where the player was
+    /// (once it has said).
+    paused_input: i64,
+    paused_at: Option<(Song, i64)>,
     songs: SongMap,
     /// What the player said last.
     now: Option<Now>,
@@ -329,6 +343,10 @@ impl Core {
             mode: Mode::Live,
             paused: false,
             cant_pause: false,
+            pausing: false,
+            ended: false,
+            paused_input: 0,
+            paused_at: None,
             songs: SongMap::default(),
             now: None,
             since: None,
@@ -434,6 +452,7 @@ impl Core {
         self.since = Some(self.t);
         self.from_ms = to;
         self.paused = false;
+        self.pausing = false;
         self.expect(Expected::Jump, OURS_MS);
         self.expect(Expected::State, OURS_MS);
         self.source.seek(to);
@@ -443,6 +462,7 @@ impl Core {
     fn pause_source(&mut self) {
         if self.source.pause() {
             self.paused = true;
+            self.pausing = true;
             self.expect(Expected::State, OURS_MS);
         } else {
             self.cant_pause = true;
@@ -459,8 +479,62 @@ impl Core {
             self.looper.mark_gap(from, now + SRATE / 4);
         }
         self.paused = false;
+        self.pausing = false;
         self.expect(Expected::State, OURS_MS);
         self.source.play();
+    }
+
+    /// Pause what's heard, now, without a loop: the player's own pause would only be
+    /// heard seconds later. What was on its way is kept, to play on from.
+    fn pause_live(&mut self) -> bool {
+        if !self.looper.live_paused() && self.looper.pause_live() {
+            eprintln!("loop: paused where it's heard");
+            self.paused_input = self.input_now();
+            self.paused_at = None;
+            self.changed = true;
+        }
+        self.looper.live_paused()
+    }
+
+    /// Play on after `pause_live`, the player playing (or about to).
+    fn resume_live(&mut self) {
+        // by then the player is well past its pause
+        let on = self.input_now() + 2 * SRATE;
+        let moved = match (&self.paused_at, &self.now) {
+            (Some((song, ms)), Some(n)) => {
+                !n.song.same(song) || !(-1_500..=3_000).contains(&(n.ms - ms))
+            }
+            _ => false,
+        };
+        if moved {
+            // another song, or another place in it, since: what was left isn't wanted
+            eprintln!("loop: playing on, from where the player went");
+            self.looper.resume_afresh(self.paused_input + SRATE / 2, on);
+        } else {
+            eprintln!("loop: playing on from the buffer");
+            self.looper.resume_live(on);
+        }
+        if let Mode::Finding { paused, .. } = &mut self.mode {
+            *paused = false;
+        }
+        self.changed = true;
+    }
+
+    /// Pause the loop where it is, or play on.
+    fn hold_loop(&mut self, on: bool) {
+        self.looper.set_held(on);
+        eprintln!("loop: {}", if on { "paused" } else { "playing on" });
+        self.changed = true;
+        if !on && self.paused {
+            // the player was paused along with it while it was fetching a part of the
+            // song: that starts over
+            if let Mode::Looping {
+                work: Work::Fetch(f, _),
+            } = &mut self.mode
+            {
+                f.stage = Stage::Start;
+            }
+        }
     }
 
     /// Buffer frame of the newest input now. The phone tells it once per separator
@@ -482,18 +556,32 @@ impl Core {
     fn player(&mut self, n: Option<Now>) {
         let f = self.input_now();
         let was = self.player_playing();
+        if n.as_ref().is_some_and(|n| !n.playing) && std::mem::take(&mut self.pausing) {
+            // it has done what we asked: playing again is someone else's doing
+            self.expect.state = 0;
+        }
         let mut ext = None;
         if let Some(n) = n.as_ref().filter(|n| n.playing && f >= 0) {
             let prev = self.songs.latest().cloned();
             let seen = self
                 .songs
                 .observe(Anchor::new(f, n.ms, n.song.clone(), self.t));
+            if prev.is_none() {
+                // What came just before the player first said where it was can't be
+                // placed in the song: a loop moved back into it couldn't be saved or
+                // extended any more. (Found by a random session, 2026-12-30.)
+                self.looper.mark_gap((f - 2 * SRATE).max(0), f);
+            }
             if let Some(s) = seen {
                 eprintln!("songmap: break at frame {}: {}", s.gap_to, s.why);
                 if s.gap_to > s.gap_from {
                     self.looper.mark_gap(s.gap_from, s.gap_to);
                 }
-                if !self.ours_song(&n.song) && s.why.starts_with("next song") {
+                // (whatever else broke it: a skip just after we seeked, or while it was
+                // paused, is a skip; but one it told of while paused is old news)
+                let told = self.now.as_ref().is_some_and(|o| o.song.same(&n.song));
+                let next = !told && prev.as_ref().is_some_and(|p| !p.song.same(&n.song));
+                if !self.ours_song(&n.song) && next {
                     // played to its end, or skipped?
                     let len = self
                         .now
@@ -501,9 +589,14 @@ impl Core {
                         .filter(|o| prev.as_ref().is_some_and(|p| o.song.same(&p.song)))
                         .map_or(0, |o| o.len_ms);
                     let natural = len > 0
-                        && prev
-                            .as_ref()
-                            .is_some_and(|p| p.ms + (self.t - p.at) >= len - 2_500);
+                        && prev.as_ref().is_some_and(|p| {
+                            // where it was, or where we sent it since
+                            let (ms, at) = match self.since {
+                                Some(t) if t > p.at => (self.from_ms, t),
+                                _ => (p.ms, p.at),
+                            };
+                            ms + (self.t - at) >= len - 2_500
+                        });
                     ext = Some(External::NextSong { natural });
                 } else if !self.expected(Expected::Jump) && s.why.starts_with("song at") {
                     ext = Some(External::Seeked);
@@ -519,6 +612,21 @@ impl Core {
                 }
             }
         }
+        if playing {
+            self.ended = false;
+        } else if was {
+            // (the player says it's paused at the end of its last song, too: what's on
+            // its way is the end of the song, to be heard)
+            self.ended = self
+                .songs
+                .latest()
+                .zip(self.now.as_ref())
+                .is_some_and(|(p, o)| {
+                    o.len_ms > 0
+                        && p.song.same(&o.song)
+                        && p.ms + (self.t - p.at) >= o.len_ms - 1_000
+                });
+        }
         if !playing && was {
             // it played up to where its sound stopped: one stretch to there
             self.songs.extend_to(self.looper.sound_end() as i64);
@@ -531,7 +639,10 @@ impl Core {
             }
         }
         if ext.is_none() && !self.expected(Expected::State) {
-            if playing && self.paused {
+            if playing && self.paused && self.pausing {
+                // it never paused: ask again
+                self.pause_source();
+            } else if playing && self.paused {
                 ext = Some(External::Played);
             } else if !playing && !self.paused && n.is_some() {
                 // (a state, not the moment it changed: that moment may have
@@ -545,12 +656,20 @@ impl Core {
         }
         self.now = n;
         if let Some(e) = ext {
-            self.external(e);
+            self.external(e, was);
+        }
+        if self.looper.live_paused() {
+            if playing && !self.expected(Expected::State) {
+                self.resume_live();
+            } else if let (false, None, Some(n)) = (playing, &self.paused_at, &self.now) {
+                self.paused_at = Some((n.song.clone(), n.ms));
+            }
         }
     }
 
-    /// The one place for what the player does that we didn't ask for.
-    fn external(&mut self, e: External) {
+    /// The one place for what the player does that we didn't ask for. `was`: it was
+    /// playing until now.
+    fn external(&mut self, e: External, was: bool) {
         // Another song while we open one: Spotify may have drifted to the next
         // track by itself, which the fetch undoes once (a skip then needs doing
         // twice: the two can't be told apart).
@@ -561,33 +680,51 @@ impl Core {
         if e != External::Paused || !matches!(self.mode, Mode::Live) || self.looper.tail_playing() {
             eprintln!("loop: the player: {e:?}");
         }
-        match &self.mode {
-            // After a loop the buffer plays on from it, behind the player: a skip, a
-            // seek or a pause there means that buffered music isn't wanted any more.
-            // A song that played to its end is: the buffer carries on into the next.
+        match &mut self.mode {
+            // What's heard is behind the player: paused there (by a media key, say), it's
+            // paused here too, at once, and what was on its way waits.
+            // After a loop the buffer plays on from it: a skip or a seek there means that
+            // buffered music isn't wanted any more. A song that played to its end is: the
+            // buffer carries on into the next.
             Mode::Live => {
+                if e == External::Paused {
+                    if !self.ended && (was || self.looper.tail_playing()) {
+                        self.pause_live();
+                    }
+                    return;
+                }
                 let drop = match e {
                     External::NextSong { natural } => !natural,
-                    External::Seeked | External::Paused => true,
-                    External::Played => false,
+                    External::Seeked => true,
+                    External::Paused | External::Played => false,
                 };
-                if drop && self.looper.tail_playing() {
+                // (moved while it's paused: see `resume_live`)
+                if drop && self.looper.tail_playing() && !self.looper.live_paused() {
                     eprintln!("loop: straight to live");
                     self.looper.stop();
                     self.changed = true;
                 }
             }
-            // The loop is what's heard: the player only plays unheard, for us. Played
-            // from its own controls, or skipped to another song, it's wanted again.
-            // (A song that ends while we buffer the next phrase isn't a skip.)
+            // The loop is what's heard: the player only plays unheard, for us. A media
+            // key goes to the player, though, whatever is heard: played (as it's paused
+            // under the loop) or paused (while it plays unheard), what's meant is the
+            // loop, which pauses or plays on. The player goes back to what it did for
+            // us: see `advance`. Skipped to another song, it's wanted again. (A song
+            // that ends while we buffer the next phrase isn't a skip.)
             Mode::Looping { .. } => {
-                let back = match e {
-                    External::Played => Some("played"),
-                    External::NextSong { natural: false } => Some("skipped"),
-                    _ => None,
-                };
-                if let Some(why) = back {
-                    eprintln!("loop: the player was {why}; back to live");
+                match e {
+                    External::Played => {
+                        self.hold_loop(!self.looper.held());
+                        self.paused = false;
+                    }
+                    External::Paused if was && !self.ended => {
+                        self.paused = true;
+                        self.hold_loop(!self.looper.held());
+                    }
+                    _ => {}
+                }
+                if e == (External::NextSong { natural: false }) {
+                    eprintln!("loop: the player was skipped; back to live");
                     self.paused = false;
                     self.looper.stop();
                     self.mode = Mode::Live;
@@ -601,9 +738,17 @@ impl Core {
                 ) {
                     self.mode = Mode::Live;
                     self.say("Recall called off: the player moved on");
+                    if e == External::Paused {
+                        self.pause_live();
+                    }
                 }
             }
-            Mode::Finding { .. } => {}
+            Mode::Finding { paused, .. } => {
+                if e == External::Paused && was && !self.ended {
+                    *paused = true;
+                    self.pause_live();
+                }
+            }
         }
     }
 
@@ -1017,6 +1162,10 @@ impl Core {
         self.mode = match mode {
             // the loop went (Live was pressed, or a stale job stopped it)
             Mode::Looping { .. } if !self.looper.playing() => Mode::Live,
+            // (paused along with the loop while fetching: see `hold_loop`)
+            m @ Mode::Looping {
+                work: Work::Fetch(..),
+            } if self.paused && self.looper.held() => m,
             Mode::Looping {
                 work: Work::Fetch(mut f, then),
             } => match self.fetch_step(&mut f) {
@@ -1063,11 +1212,16 @@ impl Core {
     fn done(&mut self, id: u64, starts: bool, r: Result<bool>) {
         let mode = std::mem::replace(&mut self.mode, Mode::Live);
         self.mode = match mode {
-            Mode::Finding { job, asked, bars } if job == id => {
+            Mode::Finding {
+                job,
+                asked,
+                bars,
+                paused,
+            } if job == id => {
                 if r.is_ok() && bars < asked {
                     self.looper.set_bars(bars);
                 }
-                self.found(r, bars)
+                self.found(r, bars, paused)
             }
             Mode::Looping {
                 work: Work::Job(j, then),
@@ -1089,13 +1243,13 @@ impl Core {
         };
     }
 
-    /// The bars for a new loop were found (or not).
-    fn found(&mut self, r: Result<bool>, want: usize) -> Mode {
+    /// The bars for a new loop were found (or not). `paused` meanwhile: it waits.
+    fn found(&mut self, r: Result<bool>, want: usize, paused: bool) -> Mode {
         let got = self.looper.view(1).map(|v| (v.b - v.a, v.meter.max(1)));
         match r {
             Ok(_) => {
                 self.started();
-                self.looper.set_held(false); // a new loop plays (an edit keeps a pause)
+                self.looper.set_held(paused); // a new loop plays (an edit keeps a pause)
                 eprintln!("loop: bars found");
                 // fewer bars when the song (or a seek, or a pause) began since
                 let note = match got {
@@ -1322,6 +1476,7 @@ impl Core {
             job,
             asked: bars,
             bars,
+            paused: false,
         };
     }
 
@@ -1340,6 +1495,7 @@ impl Core {
         if looping && ours {
             self.looper.go_live();
             self.play_source();
+            self.looper.rejoin_from(self.input_now() + 2 * SRATE);
         } else {
             self.paused = false;
             self.looper.stop();
@@ -1352,12 +1508,13 @@ impl Core {
         // a loop pauses where it is, and plays on from there (the player is
         // paused for it anyway, or fetching unheard: that carries on)
         if matches!(self.mode, Mode::Looping { .. }) && self.looper.playing() {
-            let on = !self.looper.held();
-            self.looper.set_held(on);
-            eprintln!("loop: {}", if on { "paused" } else { "playing on" });
+            self.hold_loop(!self.looper.held());
             return;
         }
-        if self.player_playing() {
+        if self.looper.live_paused() {
+            self.resume_live();
+            self.play_source();
+        } else if self.player_playing() {
             // this pause is all we're waiting on now: what we asked before (opening
             // a song, a seek) is called off, so the person playing it again counts
             self.expect = Expect {
@@ -1365,10 +1522,14 @@ impl Core {
                 song: 0,
                 state: self.t + OURS_MS,
             };
-            self.source.pause();
-            match &self.mode {
-                // the buffered music after a loop stops with it
-                Mode::Live => self.looper.stop(),
+            // what's heard first: asking the player can take a while
+            let quiet = !matches!(self.mode, Mode::Looping { .. }) && self.pause_live();
+            self.pausing = self.source.pause();
+            if quiet && !self.pausing {
+                self.looper.resume_live(self.input_now()); // it can't be paused
+            }
+            match &mut self.mode {
+                Mode::Live => {}
                 Mode::Looping { .. } => {
                     self.paused = true;
                     self.set_work(|_, _| Work::Idle);
@@ -1378,7 +1539,7 @@ impl Core {
                     self.mode = Mode::Live;
                     self.say("");
                 }
-                Mode::Finding { .. } => {}
+                Mode::Finding { paused, .. } => *paused = true,
             }
         } else if matches!(self.mode, Mode::Looping { .. }) && self.paused {
             // the song from where the loop is, as Live does
@@ -1520,7 +1681,7 @@ impl Core {
             playing: self.looper.playing(),
             held: self.looper.held(),
             finding: self.looper.finding() || matches!(self.mode, Mode::Finding { .. }),
-            tail: self.looper.tail_playing(),
+            tail: self.looper.catching_up(),
             speed,
             semis,
             keep_pitch,
@@ -1537,7 +1698,7 @@ impl Core {
             s.title = n.song.title.clone();
             s.artist = n.song.artist.clone();
             s.song_ms = n.ms;
-            s.song_playing = n.playing;
+            s.song_playing = n.playing && !self.looper.live_paused();
         }
         if s.playing {
             if let Some((a, from, to)) = self.loop_in_song() {

@@ -11,7 +11,7 @@ use crate::loopdeck::{panel, Command, Deck, Now, Source};
 use crate::looper::Looper;
 use crate::songmap::Song;
 use crate::sync;
-use jni::objects::{GlobalRef, JClass, JObject, JString, JValue};
+use jni::objects::{GlobalRef, JClass, JFloatArray, JObject, JString, JValue};
 use jni::sys::{jboolean, jfloat, jint, jlong, jstring};
 use jni::{JNIEnv, JavaVM};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -402,6 +402,21 @@ pub extern "system" fn Java_org_stemflow_app_Native_syncActive<'l>(
     stderr_to_logcat();
     sync::start(&name, Box::new(|| {})); // (the screens ask as they draw)
     sync::set_active(active != 0);
+}
+
+/// The input as it comes in, `len` samples of interleaved stereo (`Deck::hear`).
+#[no_mangle]
+pub extern "system" fn Java_org_stemflow_app_Native_deckHear<'l>(
+    env: JNIEnv<'l>,
+    _: JClass<'l>,
+    h: jlong,
+    x: JFloatArray<'l>,
+    len: jint,
+) {
+    let mut v = vec![0f32; len.max(0) as usize];
+    if env.get_float_array_region(&x, 0, &mut v).is_ok() {
+        handle(h).deck.hear(&v);
+    }
 }
 
 /// The worker: buffer frame `frame` is what the player is at now.

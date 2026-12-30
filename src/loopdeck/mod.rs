@@ -33,7 +33,7 @@ use crate::looper::Looper;
 use crate::songmap::Song;
 use anyhow::Result;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, Ordering};
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::{mpsc, Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 /// What the player says it is playing.
@@ -123,6 +123,42 @@ pub struct Deck {
     notify: Box<dyn Fn() + Send + Sync>,
     epoch: Instant,
     jobs: Mutex<mpsc::Sender<(u64, Job)>>,
+    hint: Mutex<Hint>,
+    hinted: Condvar,
+}
+
+/// Seconds of silence from the player before it's asked whether it was paused.
+const HUSH: f32 = 0.05;
+/// ...how many times, this long apart: it may say so a moment after it falls silent.
+const HINTS: u32 = 5;
+const HINT_EVERY: Duration = Duration::from_millis(120);
+
+/// What the player's own sound says about it, long before it's next asked: it fell
+/// silent, or sounds again. Songs do that too, so it only means asking it now.
+struct Hint {
+    /// Frames of silence so far.
+    silence: usize,
+    /// Times to ask it soon.
+    ask: u32,
+}
+
+impl Hint {
+    /// `x`: interleaved stereo as captured. Whether to ask the player now.
+    fn hear(&mut self, x: &[f32]) -> bool {
+        let long = (HUSH * crate::songmap::RATE as f32) as usize;
+        let before = self.silence;
+        let loud = |x: &f32| x.abs() > crate::pace::SILENCE;
+        self.silence = match x.iter().rposition(loud) {
+            Some(i) => (x.len() - 1 - i) / 2,
+            None => before.saturating_add(x.len() / 2),
+        };
+        let stopped = self.silence >= long && (before < long || self.silence < before);
+        let started = before >= long && self.silence < before;
+        if stopped || started {
+            self.ask = HINTS;
+        }
+        stopped || started
+    }
 }
 
 /// What a UI shows of the loop.
@@ -185,6 +221,12 @@ impl Deck {
             notify,
             epoch: Instant::now(),
             jobs: Mutex::new(tx),
+            // (silent until now, so the first sound asks)
+            hint: Mutex::new(Hint {
+                silence: usize::MAX / 2,
+                ask: 0,
+            }),
+            hinted: Condvar::new(),
         });
         // the slow jobs, one at a time
         let w = Arc::downgrade(&d);
@@ -267,13 +309,29 @@ impl Deck {
         self.io.stems_only.load(Ordering::Relaxed)
     }
 
-    /// Ask the player where it is, every `every` (not holding the deck meanwhile:
-    /// asking can be slow).
+    /// The capture: what the player sounds like, as it comes in (interleaved stereo).
+    /// That it was paused or played by a media key is noticed by this, at once.
+    pub fn hear(&self, x: &[f32]) {
+        if self.hint.lock().unwrap().hear(x) {
+            self.hinted.notify_all();
+        }
+    }
+
+    /// Ask the player where it is, every `every`, or at once when `hear` says so (not
+    /// holding the deck meanwhile: asking can be slow).
     pub fn watch(self: &Arc<Self>, every: Duration) {
         let w = Arc::downgrade(self);
         let source = self.source.clone();
         std::thread::spawn(move || loop {
-            std::thread::sleep(every);
+            {
+                let Some(d) = w.upgrade() else { return };
+                let mut h = d.hint.lock().unwrap();
+                if h.ask < HINTS {
+                    let t = if h.ask > 0 { HINT_EVERY } else { every };
+                    h = d.hinted.wait_timeout(h, t).unwrap().0;
+                }
+                h.ask = h.ask.saturating_sub(1);
+            }
             let n = source.now();
             let Some(d) = w.upgrade() else { return };
             d.event(Event::Player(n));

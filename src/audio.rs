@@ -247,9 +247,13 @@ fn run(
     let (tx_in, rx_in) = mpsc::channel::<(Instant, Vec<f32>)>();
     let (tx_out, rx_out) = mpsc::channel::<Hop>();
     let r = running.clone();
+    let cdeck = deck.clone();
     std::thread::spawn(move || {
         while r.load(Ordering::Relaxed) {
             let Ok(v) = capture.read() else { break };
+            if let Some(d) = &cdeck {
+                d.hear(&v);
+            }
             if tx_in.send((Instant::now(), v)).is_err() {
                 break;
             }
@@ -303,11 +307,12 @@ fn run(
         loop {
             // Take whatever the worker has finished. Wait only when the live stream is
             // what plays and it's starved: a loop never waits for the separator (a
-            // model switch can hold it for many seconds). While buffering, always take
+            // model switch can hold it for many seconds), but takes all there is, as it goes
+            // into the buffer that a loop or a pause plays on into. While buffering, always take
             // more: otherwise a first hop of more than two blocks but less than
             // `refill` would spin here forever without playing.
             let avail = bass.len() / 2 - pos;
-            if buffering || avail < 2 * block {
+            if buffering || looping || avail < 2 * block {
                 let asked = Instant::now();
                 let next = if !looping && (buffering || avail < block) {
                     match rx_out.recv_timeout(std::time::Duration::from_millis(200)) {
@@ -356,6 +361,13 @@ fn run(
                     band.extend(st.band);
                 }
             }
+            // While a loop plays, or what's left after a pause, the live stream passes
+            // unheard.
+            if let Some(d) = &pdeck {
+                let n = d.looper.follow(played, bass.len() / 2 - pos, block);
+                pos += n;
+                played += n as i64;
+            }
             let avail = bass.len() / 2 - pos;
             let mut target = pctl.all_gains();
             let src = pdeck.as_ref().and_then(|d| {
@@ -372,8 +384,8 @@ fn run(
                 }
             }
             if let (Some(at), Some(d)) = (src, &pdeck) {
-                // A loop (or the music playing on after one): from the buffer, at
-                // the same levels. Live blocks are used up at the same pace.
+                // A loop (or the music playing on after one, or after a pause): from
+                // the buffer, at the same levels.
                 let src = stems_of(&lb, &lr, &ls);
                 mix_block(&src, 0, block, &g, &target, &mut out);
                 lim.apply(&mut out, mix_peak(&src, block, block, &target));
@@ -382,9 +394,11 @@ fn run(
                         out[2 * i + ch] = (out[2 * i + ch] + CLICK_LEVEL * c).clamp(-1.0, 1.0);
                     }
                 }
-                if avail >= block {
-                    pos += block;
-                    played += block as i64;
+                if let Some(tr) = pbeats.as_ref().filter(|_| pctl.click()) {
+                    if d.looper.tail_playing() && !d.looper.live_paused() {
+                        let delay = pdelay.load(Ordering::Relaxed) as i64;
+                        tr.click(&mut out, at - delay, CLICK_LEVEL);
+                    }
                 }
                 d.set_heard(at - DEVICE_LAG as i64);
             } else {
@@ -858,8 +872,20 @@ mod live_tests {
         }
     }
 
+    /// To the moment: a device keeps time, and a model computes. One long sleep can end
+    /// far too late (290 ms took 360 on the Mac runner), so in many short ones.
     fn wait_until(t: Instant) {
-        std::thread::sleep(t.saturating_duration_since(Instant::now()));
+        loop {
+            let left = t.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return;
+            }
+            std::thread::sleep(left.min(Duration::from_millis(5)));
+        }
+    }
+
+    fn work_for(ms: u64) {
+        wait_until(Instant::now() + Duration::from_millis(ms));
     }
 
     /// Everything played: when each block was heard, and its left channel.
@@ -893,7 +919,7 @@ mod live_tests {
         fn separate(&mut self, mix: &[f32]) -> Result<Vec<f32>> {
             self.runs += 1;
             let slow = self.runs == self.slow.0;
-            std::thread::sleep(Duration::from_millis(if slow { self.slow.1 } else { 100 }));
+            work_for(if slow { self.slow.1 } else { 100 });
             Ok(mix.to_vec())
         }
     }
@@ -908,7 +934,7 @@ mod live_tests {
         fn separate(&mut self, mix: &[f32]) -> Result<Vec<f32>> {
             self.0 += 1;
             let more = [0, 0, 20, 40].get(self.0 - 1).unwrap_or(&0);
-            std::thread::sleep(Duration::from_millis(250 + more));
+            work_for(250 + more);
             Ok(mix.to_vec())
         }
     }
@@ -927,6 +953,17 @@ mod live_tests {
         slow: (usize, u64),
         switch: Option<(f64, usize)>,
     ) -> Run {
+        listen_to(secs, sounds, slow, switch, |_| None)
+    }
+
+    /// ...with a deck, made at the start.
+    fn listen_to(
+        secs: f64,
+        sounds: impl Fn(f64) -> bool,
+        slow: (usize, u64),
+        switch: Option<(f64, usize)>,
+        deck: impl Fn(Instant) -> Option<Arc<crate::loopdeck::Deck>>,
+    ) -> Run {
         let n = (secs * RATE) as usize;
         // a slow ramp: the level says which frame it is
         let level = |k: usize| 0.1 + 0.8 * k as f32 / n as f32;
@@ -941,6 +978,7 @@ mod live_tests {
             .collect();
         let heard = Heard::default();
         let t0 = Instant::now();
+        let deck = deck(t0);
         let io = Io {
             capture: Box::new(Source { t0, x, pos: 0 }),
             playback: Box::new(Speaker {
@@ -964,7 +1002,7 @@ mod live_tests {
                 c.request_model("big", "Big");
             });
         }
-        run(io, running, st, ctl.clone(), None, None, 0.06, |_| {
+        run(io, running, st, ctl.clone(), None, deck, 0.06, |_| {
             let (_, hop) = switch.ok_or_else(|| anyhow::anyhow!("no other model"))?;
             let sep: Box<dyn Separator + Send> = Box::new(Big(0));
             Ok((Streamer::new(sep, hop, AHEAD, HOP / 10), "bass", Vec::new()))
@@ -1004,6 +1042,106 @@ mod live_tests {
         }
         assert!((r.ctl.lag() - want).abs() < 0.06, "shown: {}", r.ctl.lag());
         assert_eq!(r.ctl.dropouts.load(Ordering::Relaxed), 0);
+    }
+
+    struct NoNet;
+    impl crate::beats::BeatModel for NoNet {
+        fn run(&mut self, _: &[f32]) -> Result<(Vec<f32>, Vec<f32>)> {
+            anyhow::bail!("no network")
+        }
+    }
+
+    /// A player that plays, but for `PAUSED` seconds in.
+    struct Remote(Instant);
+    const PAUSED: std::ops::Range<f64> = 1.5..3.0;
+    impl crate::loopdeck::Source for Remote {
+        fn pause(&self) -> bool {
+            true
+        }
+        fn play(&self) -> bool {
+            true
+        }
+        fn now(&self) -> Option<crate::loopdeck::Now> {
+            let t = self.0.elapsed().as_secs_f64();
+            let at = if t < PAUSED.end {
+                t.min(PAUSED.start)
+            } else {
+                t - PAUSED.end + PAUSED.start
+            };
+            Some(crate::loopdeck::Now {
+                song: crate::songmap::Song {
+                    id: "x".into(),
+                    title: "X".into(),
+                    ..Default::default()
+                },
+                ms: (at * 1e3) as i64,
+                playing: !PAUSED.contains(&t),
+                len_ms: 100_000,
+            })
+        }
+    }
+
+    /// Paused in the player (as a media key does): silent at once, not when the pause has
+    /// come through, though the player is only asked every 2 s. Then all that was on its
+    /// way is heard, once, and what follows without a hole.
+    #[test]
+    fn a_pause_in_the_player_is_heard_at_once() {
+        pauses_and_plays_on((0, 0));
+    }
+
+    /// A run that comes late while what was buffered plays on isn't heard: there's a
+    /// margin, as live has (a busy Mac, 2026-12-30: 70 ms late, 0.36 s of silence).
+    #[test]
+    fn a_late_run_after_a_pause_is_not_heard() {
+        std::thread::scope(|s| {
+            for run in [10, 12, 15, 18] {
+                s.spawn(move || pauses_and_plays_on((run, 170)));
+            }
+        });
+    }
+
+    fn pauses_and_plays_on(slow: (usize, u64)) {
+        let deck = |t0| {
+            let l = crate::looper::Looper::new(Box::new(NoNet));
+            let d = crate::loopdeck::Deck::new(l, Box::new(Remote(t0)), Box::new(|| {}));
+            d.watch(Duration::from_secs(2));
+            Some(d)
+        };
+        let r = listen_to(7.0, |t| !PAUSED.contains(&t), slow, None, deck);
+        let heard_at = |l: &(f64, f64)| l.0 + l.1;
+        let before: Vec<_> = r.lags.iter().filter(|l| heard_at(l) < 2.5).collect();
+        let stopped = before.iter().map(|l| heard_at(l)).fold(0.0, f64::max);
+        assert!(stopped - PAUSED.start < 0.35, "silent at {stopped}");
+        let left = PAUSED.start - before.last().unwrap().0;
+        assert!(left > 0.3, "{left} s was on its way");
+        // every frame is heard once (but for the fades)
+        let mut last = 0f64;
+        for l in &r.lags {
+            let step = l.0 - last;
+            let pause = last < PAUSED.start + 0.03 && l.0 > PAUSED.end - 0.03;
+            assert!(
+                last == 0.0 || pause || (-0.012..0.012).contains(&step),
+                "from {last} to {}",
+                l.0
+            );
+            last = l.0;
+        }
+        let on = r.lags.iter().map(heard_at).filter(|t| *t > 2.5);
+        let on: Vec<f64> = on.collect();
+        assert!(on[0] - PAUSED.end < 0.35, "plays on at {}", on[0]);
+        // (where the pause was, it may wait for the next run: this model barely keeps up)
+        for w in r.lags.windows(2) {
+            let hole = heard_at(&w[1]) - heard_at(&w[0]);
+            let paused = w[0].0 < PAUSED.start && heard_at(&w[1]) < 2.5 + PAUSED.end - 2.0;
+            let seam = w[0].0 < PAUSED.start + 0.03 && w[1].0 > PAUSED.end - 0.03;
+            let most = if seam { 0.3 } else { 0.015 };
+            assert!(paused || hole < most, "a hole of {hole} s at {}", w[0].0);
+        }
+        assert_eq!(r.ctl.dropouts.load(Ordering::Relaxed), 0);
+        // live again: the lag is measured, and right
+        let last = r.lags.last().unwrap().1;
+        assert!((r.ctl.lag() - last).abs() < 0.06, "{} {last}", r.ctl.lag());
+        assert!((last - r.lags[0].1).abs() < 0.4, "{last}");
     }
 
     /// A model too slow for the first one's hop, switched to while playing: with its own
