@@ -151,9 +151,16 @@ class CaptureService : Service() {
                 KeyEvent.KEYCODE_MEDIA_PAUSE -> { tc.pause(); Log.i(TAG, "player: pause"); return }
             }
             Log.i(TAG, "player: $name as a media key${if (tc == null) " (no session to talk to)" else ""}")
+            // (not to our own session, which would take it for the person's)
+            keys?.let { k ->
+                k.aside(true)
+                Handler(Looper.getMainLooper()).postDelayed({ if (keys === k) k.aside(false) }, 500)
+            }
             val am = c.applicationContext.getSystemService(AudioManager::class.java)
             for (a in intArrayOf(KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP)) am.dispatchMediaKeyEvent(KeyEvent(a, code))
         }
+
+        @Volatile private var keys: MediaKeys? = null
 
         @Volatile private var restemWanted = false
         @Volatile private var restemBusy = false
@@ -175,7 +182,18 @@ class CaptureService : Service() {
         fun sourcePlaying(c: Context): Boolean =
             NowPlaying.controller(c)?.let { NowPlaying.playing(it) } ?: (running && !sourceSilent)
 
-        /** The notification's Pause/Play: through the deck when it's up (it keeps a
+        /** Is anything heard: the loop while there is one, else the player? */
+        fun sounding(c: Context): Boolean {
+            val s = Loops.state()
+            return when {
+                s == null -> sourcePlaying(c)
+                s.optBoolean("playing") -> !s.optBoolean("held")
+                s.optString("title").isEmpty() -> sourcePlaying(c)
+                else -> s.optBoolean("song_playing")
+            }
+        }
+
+        /** The notification's Pause/Play, and the media keys: through the deck when it's up (it keeps a
          *  loop's own pause apart), else straight to the player. */
         fun playPause(c: Context) {
             val playing = sourcePlaying(c)
@@ -257,6 +275,7 @@ class CaptureService : Service() {
             i.getStringExtra("source")?.let { pkg -> Sources.select(c, Sources.apps(c).firstOrNull { it.pkg == pkg }) }
             if (i.getBooleanExtra("stop", false)) stopSelf()
             Log.i(TAG, "mix: ${Mix.describe()} · ${Control.describeBeats()}")
+            keys?.update()
             getSystemService(NotificationManager::class.java).notify(1, notification())
         }
     }
@@ -281,7 +300,7 @@ class CaptureService : Service() {
             .setSmallIcon(R.drawable.ic_stemflow)
             .setContentIntent(open)
             .setOngoing(true)
-            .addAction(action(if (sourceSilent) "Play" else "Pause", "playpause", "1", 4))
+            .addAction(action(if (sounding(this)) "Pause" else "Play", "playpause", "1", 4))
             .addAction(action("Bass solo", "snap", "solo", 1))
             .addAction(action("Full mix", "snap", "full", 2))
             .addAction(action("No bass", "snap", "nobass", 3))
@@ -323,6 +342,9 @@ class CaptureService : Service() {
         }
         registerReceiver(commands, IntentFilter(CMD), Context.RECEIVER_EXPORTED)
         running = true
+        // (without access to the player's session we play and pause it with media keys
+        // ourselves, so those must stay its own)
+        if (NowPlaying.granted(this)) keys = MediaKeys(this)
         Loops.sync(this)
         tileChanged()
         thread(name = "stemflow-worker") { work() }
@@ -413,6 +435,7 @@ class CaptureService : Service() {
     /** The source went quiet or came back: the notification's Pause/Play follows. */
     private fun silence(quiet: Boolean, frame: Long) {
         sourceSilent = quiet
+        keys?.update()
         silentWhilePlaying(quiet, frame)
         if (quiet == notifiedSilent) return
         notifiedSilent = quiet
@@ -688,6 +711,8 @@ class CaptureService : Service() {
         private var n = 0
 
         fun push(x: FloatArray, len: Int) {
+            val d = deck
+            if (running && d != 0L) Native.deckHear(d, x, len)
             chunks.put(Chunk(x.copyOf(len), System.nanoTime()))
             for (k in 0 until len) sumSq += x[k] * x[k]
             n += len
@@ -855,7 +880,8 @@ class CaptureService : Service() {
             var looping = false // the last block came from the looper
             while (running) {
                 var avail = bass.size / 2 - pos
-                if (avail < 2 * BLOCK) {
+                // (a loop or a pause plays on into the buffer: it gets all there is, at once)
+                if (looping || avail < 2 * BLOCK) {
                     // While looping, never wait for live stems: a model switch or a re-stem
                     // can hold the separator for many seconds, and the loop doesn't need it.
                     val st = if (avail < BLOCK && !looping) stems.poll(200, TimeUnit.MILLISECONDS) else stems.poll()
@@ -906,13 +932,20 @@ class CaptureService : Service() {
                     }
                 }
                 val h = looper
+                // While a loop plays, or what's left after a pause, the live stream passes
+                // unheard.
+                if (h != 0L) {
+                    val n = Native.looperFollow(h, played, avail, BLOCK)
+                    pos += n
+                    played += n
+                    avail -= n
+                }
                 val src = if (h != 0L) Native.looperRead(h, lb, lr, ls, lc, 2 * BLOCK, BLOCK) else -1L
                 looping = src >= 0
                 val live = if (looping) -1L else played
                 if (looping) {
-                    // Looping (or playing on after a loop): from the buffer instead of the
-                    // live block, at the same levels. Live blocks that have arrived are
-                    // used up at the same pace (kept in the buffer, not played).
+                    // Looping (or playing on after a loop, or after a pause): from the
+                    // buffer instead of the live block, at the same levels.
                     trackOffset = src - written
                     // what plays here hasn't been separated yet: play it as it is
                     val plain = Native.looperPlainNow(h)
@@ -921,10 +954,6 @@ class CaptureService : Service() {
                         val c = CLICK_LEVEL * lc[i]
                         out[2 * i] = (out[2 * i] + c).coerceIn(-1f, 1f)
                         out[2 * i + 1] = (out[2 * i + 1] + c).coerceIn(-1f, 1f)
-                    }
-                    if (avail >= BLOCK) {
-                        pos += BLOCK
-                        played += BLOCK
                     }
                 } else {
                     if (avail < BLOCK) continue
@@ -969,6 +998,8 @@ class CaptureService : Service() {
         }))
         pendingRecall = 0L
         running = false
+        keys?.release()
+        keys = null
         Loops.sync(this)
         val error = status.contains("failed") || status.startsWith("No model") || status.contains("disconnected")
         if (!error) status = "Off"

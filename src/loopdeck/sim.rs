@@ -188,6 +188,11 @@ pub struct Sim {
     /// Some: the slow jobs wait here until `finish_jobs`, as they take a while in
     /// the app (20 s and more for a long loop on the phone).
     pub held: Option<Vec<(u64, Job)>>,
+    /// The live stream is heard this many frames behind the player (0: at once).
+    pub behind: usize,
+    /// The live stream's next frame, and whether it plays yet.
+    played: usize,
+    started: bool,
     /// How often the newest input frame is told to the deck (0: every step). The
     /// phone tells it once per separator hop, 2 s.
     pub input_every_ms: i64,
@@ -227,6 +232,9 @@ impl Sim {
             },
             noise: 12345,
             held: None,
+            behind: 0,
+            played: 0,
+            started: false,
             input_every_ms: 0,
         }
     }
@@ -240,7 +248,7 @@ impl Sim {
     }
 
     /// One block of what the player plays now (silence while paused).
-    fn music(&mut self) -> (Vec<f32>, Vec<f32>, Option<(usize, i64)>) {
+    fn music(&mut self) -> (Vec<f32>, Vec<f32>) {
         let mut bass = vec![0f32; 2 * BLOCK];
         let mut band = vec![0f32; 2 * BLOCK];
         let (playing, mut cur, mut ms) = {
@@ -248,9 +256,8 @@ impl Sim {
             (p.playing, p.cur, p.ms)
         };
         if !playing {
-            return (bass, band, None);
+            return (bass, band);
         }
-        let mid = (cur, ms as i64 + 25);
         for i in 0..BLOCK {
             let t = self.p.lock().unwrap().tunes[cur].clone();
             if ms >= t.len_ms as f64 {
@@ -285,13 +292,13 @@ impl Sim {
         let mut p = self.p.lock().unwrap();
         p.cur = cur;
         p.ms = ms;
-        (bass, band, Some(mid))
+        (bass, band)
     }
 
     /// One 50 ms step: the player plays a block into the buffer, the speakers play
     /// the loop's block or the live one, the clock ticks, the player is asked.
     pub fn step(&mut self) {
-        let (bass, band, live) = self.music();
+        let (bass, band) = self.music();
         self.looper.push(&bass, &band, &[]);
         let total = self.looper.total() as i64;
         if self.input_every_ms == 0 || self.t % self.input_every_ms == 0 {
@@ -302,6 +309,8 @@ impl Sim {
             vec![0f32; 2 * BLOCK],
             vec![0f32; BLOCK],
         );
+        let avail = total as usize - self.played;
+        self.played += self.looper.follow(self.played as i64, avail, BLOCK);
         let heard = match self
             .looper
             .read(&mut lb, &mut lr, &mut [], &mut lc, BLOCK, BLOCK)
@@ -314,10 +323,19 @@ impl Sim {
                 decode(lr[2 * i], lr[2 * i + 1])
             }
             None => {
-                self.io
-                    .heard
-                    .store(total - BLOCK as i64, std::sync::atomic::Ordering::Relaxed);
-                live
+                let avail = total as usize - self.played;
+                self.started |= avail >= BLOCK + self.behind;
+                if self.started && avail >= BLOCK {
+                    let at = self.played as i64;
+                    self.io
+                        .heard
+                        .store(at, std::sync::atomic::Ordering::Relaxed);
+                    self.played += BLOCK;
+                    let v = self.looper.frame(at + BLOCK as i64 / 2);
+                    decode(v[2], v[3])
+                } else {
+                    None
+                }
             }
         };
         self.heard.push((self.t, heard));
@@ -664,22 +682,193 @@ mod tests {
         assert!(s.now_heard().is_some());
     }
 
-    /// Played from the player's own controls while a loop holds it paused: the
-    /// player is what's wanted.
-    #[test]
-    fn playing_the_player_leaves_the_loop() {
+    /// `two_songs`, heard 3.5 s behind the player, which is asked often (as the deck does
+    /// when its sound stops or starts).
+    fn behind() -> Sim {
         let mut s = two_songs();
+        s.behind = 7 * SR / 2;
+        s.poll_ms = 100;
         s.play();
-        s.run(40_000);
+        s.run(20_000);
+        s
+    }
+
+    /// The media key: it goes to the player, whatever is heard.
+    fn media_key(s: &Sim) {
+        let mut p = s.p.lock().unwrap();
+        p.playing = !p.playing;
+    }
+
+    /// What's heard goes on from `ms` without a hole or a repeat (`slack`: ms), after at
+    /// most `wait` ms of silence.
+    fn goes_on(h: &[Option<(usize, i64)>], ms: i64, wait: i64) {
+        let quiet = h.iter().take_while(|x| x.is_none()).count() as i64 * STEP_MS;
+        assert!(quiet <= wait, "{quiet} ms of silence first");
+        let mut at = ms;
+        for x in h.iter().skip_while(|x| x.is_none()) {
+            let x = x.expect("silence in the middle");
+            assert!((x.1 - at - STEP_MS).abs() <= 20, "{} after {at}", x.1);
+            at = x.1;
+        }
+    }
+
+    /// Asked for on 2026-12-30: a media key pauses what's heard at once, not when the
+    /// player's own pause has come through, and play goes on from what was buffered.
+    #[test]
+    fn a_media_key_pauses_live_at_once_and_plays_on_from_the_buffer() {
+        // a moment, less and more than the delay, and longer than the buffer
+        for (away, ours) in [
+            (600, false),
+            (2_000, false),
+            (10_000, false),
+            (400_000, false),
+            (600, true),
+            (10_000, true),
+        ] {
+            let mut s = behind();
+            for _ in 0..3 {
+                let press = |s: &mut Sim| {
+                    if ours {
+                        s.cmd("playpause"); // stemflow has the key itself
+                    } else {
+                        media_key(s);
+                    }
+                };
+                press(&mut s);
+                s.run(200);
+                let last = s.heard.iter().rev().find_map(|h| h.1).unwrap().1;
+                assert!(s.player().1 - last > 3_000, "it was behind");
+                s.run(away - 200);
+                let h = heard_since(&s, away - 200);
+                assert!(h.iter().all(|x| x.is_none()), "{away}: {h:?}");
+                assert!(!s.core.state().song_playing && !s.core.state().tail);
+                press(&mut s);
+                s.run(9_000);
+                goes_on(&heard_since(&s, 9_000), last, 200);
+                // and it's the live stream again, no later than it was
+                assert!(!s.looper.tail_playing(), "{away}: live again");
+                let late = s.player().1 - s.now_heard().unwrap().1;
+                assert!((3_000..=4_000).contains(&late), "{away}: {late} ms behind");
+            }
+        }
+    }
+
+    /// Moved in the player while paused: what was buffered isn't wanted any more.
+    #[test]
+    fn moving_the_song_while_paused_drops_what_was_buffered() {
+        for skip in [false, true] {
+            for away in [500, 6_000] {
+                let mut s = behind();
+                media_key(&s);
+                s.run(away);
+                if skip {
+                    s.p.lock().unwrap().skip();
+                } else {
+                    s.p.lock().unwrap().ms = 90_000.0;
+                }
+                s.run(500);
+                media_key(&s);
+                s.run(6_000);
+                let h: Vec<_> = heard_since(&s, 6_000).into_iter().flatten().collect();
+                let from = if skip { (1, 0) } else { (0, 90_000) };
+                assert!(h.len() > 40, "{skip} {away}: {}", h.len());
+                assert!(
+                    h[0].0 == from.0 && (h[0].1 - from.1).abs() < 200,
+                    "{skip} {away}: {:?}",
+                    h[0]
+                );
+            }
+        }
+    }
+
+    /// The last song ends, and the player says it's paused: the end is still heard.
+    #[test]
+    fn the_end_of_the_last_song_is_no_pause() {
+        let mut s = behind();
+        s.p.lock().unwrap().ms = 115_000.0;
+        s.run(4_950);
+        s.p.lock().unwrap().playing = false; // at its end
+        s.run(3_400);
+        let h = s.now_heard().expect("still heard");
+        assert!(h.1 > 119_500, "{h:?}");
+    }
+
+    /// The media key in a loop: the player is paused under it, so the key plays it, but
+    /// what's meant is the loop. It pauses where it is, and plays on from there.
+    #[test]
+    fn a_media_key_pauses_a_loop_and_plays_it_on() {
+        let mut s = behind();
+        s.run(20_000);
         s.cmd("4");
         s.run(20_000);
-        s.play(); // the person, in the player
-        s.run(2_500);
+        assert!(!s.player().2);
+        for _ in 0..3 {
+            let was = s.now_heard().unwrap().1;
+            media_key(&s);
+            s.run(4_000);
+            assert_eq!(s.core.mode_name(), "looping");
+            let h = heard_since(&s, 3_700);
+            assert!(h.iter().all(|x| x.is_none()), "{h:?}");
+            assert!(!s.player().2, "the player stays paused");
+            media_key(&s);
+            s.run(300);
+            let st = s.core.state();
+            let on = s.now_heard().unwrap().1;
+            let len = st.loop_to - st.loop_from;
+            let went = (on - was).rem_euclid(len);
+            assert!(went <= 600, "from {was} on to {on}");
+            s.run(4_000);
+            assert!(heard_since(&s, 4_000).iter().all(|x| x.is_some()));
+            assert!(!s.player().2, "the player stays paused");
+        }
+        // and Live still goes on from the loop
+        s.cmd("live");
+        s.run(20_000);
+        assert!(s.player().2 && s.now_heard().is_some());
         assert_eq!(s.core.mode_name(), "live");
-        let (cur, ms, _) = s.player();
-        let h = s.now_heard().unwrap();
-        assert_eq!(h.0, cur);
-        assert!((h.1 - ms).abs() < 200, "heard {h:?}, the player at {ms}");
+    }
+
+    /// ...while the player plays the next phrase unheard: the key pauses it. The loop
+    /// pauses, and the phrase is fetched once it plays on.
+    #[test]
+    fn a_media_key_pauses_a_loop_that_is_fetching() {
+        let mut s = behind();
+        s.run(30_000);
+        s.cmd("8");
+        s.run(2_000);
+        assert!(s.player().2 && s.core.waiting());
+        media_key(&s);
+        s.run(90_000); // (longer than a fetch gets)
+        assert!(s.core.state().held && !s.player().2);
+        assert!(heard_since(&s, 89_000).iter().all(|x| x.is_none()));
+        media_key(&s);
+        s.run(50_000);
+        assert!(heard_since(&s, 49_500).iter().all(|x| x.is_some()));
+        assert!(!s.core.state().held && !s.core.waiting() && !s.player().2);
+        let st = s.core.state();
+        s.cmd("move 32 32");
+        s.run(500);
+        assert!((s.core.state().loop_from - st.loop_to).abs() < 60);
+    }
+
+    /// Paused while the bars are being found: the loop waits for play.
+    #[test]
+    fn a_media_key_while_finding_holds_the_new_loop() {
+        let mut s = behind();
+        s.run(20_000);
+        s.held = Some(Vec::new());
+        s.cmd("4");
+        s.run(500);
+        media_key(&s);
+        s.run(1_000);
+        assert!(s.now_heard().is_none());
+        s.finish_jobs();
+        s.run(1_000);
+        let st = s.core.state();
+        assert!(st.playing && st.held && s.now_heard().is_none(), "{st:?}");
+        s.cmd("playpause");
+        s.run(500);
+        assert!(s.now_heard().is_some());
     }
 
     /// Paused or seeked in the player while the buffer plays on after a loop: heard
@@ -1060,6 +1249,10 @@ mod random {
         idle_playing_since: Option<i64>,
         /// The loop playing now has had its place in the song.
         mapped: bool,
+        /// Since when the player plays, live, and nothing is heard.
+        silent_since: Option<i64>,
+        /// The loop was paused as of the last step (whose block came before its events).
+        held: bool,
     }
 
     impl Rules {
@@ -1072,7 +1265,8 @@ mod random {
                 "the mode says looping exactly when a loop plays"
             );
             let heard = s.now_heard();
-            if mode == "looping" && stepped && !st.held {
+            let held = std::mem::replace(&mut self.held, st.held);
+            if mode == "looping" && stepped && !st.held && !held {
                 // a loop is music: never a pause in it, never before the song
                 prop_assert!(heard.is_some(), "silence in a loop at {}", s.t);
                 if st.loop_from >= 0 {
@@ -1116,7 +1310,19 @@ mod random {
             if mode != "live" {
                 self.synced_after = None;
             }
-            if let Some(t0) = self.synced_after.filter(|_| stepped) {
+            // whatever was paused, the player playing is heard in the end
+            if mode == "live" && playing && heard.is_none() {
+                let since = *self.silent_since.get_or_insert(s.t);
+                prop_assert!(
+                    s.t - since <= 8_000 + (s.behind * 1000 / SR) as i64,
+                    "silence since {since}, with the player playing (now {})",
+                    s.t
+                );
+            } else {
+                self.silent_since = None;
+            }
+            // (as heard: with the live stream behind the player it isn't in step)
+            if let Some(t0) = self.synced_after.filter(|_| stepped && s.behind == 0) {
                 if s.t >= t0 + s.poll_ms + 600 {
                     match heard {
                         None => {
@@ -1148,11 +1354,17 @@ mod random {
     }
 
     pub fn session(acts: Vec<Act>) -> Result<(), TestCaseError> {
+        session_behind(acts, 0)
+    }
+
+    /// ...with the live stream heard `behind` frames after the player.
+    fn session_behind(acts: Vec<Act>, behind: usize) -> Result<(), TestCaseError> {
         let mut s = Sim::new(vec![
             tune(0, 300, 120.0),
             tune(1, 300, 96.0),
             tune(2, 300, 140.0),
         ]);
+        s.behind = behind;
         s.play();
         s.run(30_000);
         let mut rules = Rules {
@@ -1160,6 +1372,8 @@ mod random {
             synced_after: None,
             idle_playing_since: None,
             mapped: false,
+            silent_since: None,
+            held: false,
         };
         let trace = std::env::var("SIM_TRACE").is_ok();
         for a in acts {
@@ -1284,6 +1498,10 @@ mod random {
         #[test]
         fn random_sessions(acts in prop::collection::vec(act(), 4..14)) {
             session(acts)?;
+        }
+        #[test]
+        fn random_sessions_heard_late(acts in prop::collection::vec(act(), 4..14)) {
+            session_behind(acts, 7 * SR / 2)?;
         }
     }
 }

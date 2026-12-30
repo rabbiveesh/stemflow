@@ -628,6 +628,20 @@ pub extern "system" fn Java_org_stemflow_app_Native_looperFind(
     }
 }
 
+/// Before each block's `looperRead`: the live stream is at buffer frame `live`, with
+/// `avail` frames waiting. How many of those to drop unheard (`Looper::follow`).
+#[no_mangle]
+pub extern "system" fn Java_org_stemflow_app_Native_looperFollow(
+    _: JNIEnv,
+    _: JClass,
+    h: jlong,
+    live: jlong,
+    avail: jint,
+    block: jint,
+) -> jint {
+    looper(h).follow(live, avail.max(0) as usize, block.max(0) as usize) as jint
+}
+
 /// While a loop (or the tail after it) plays: `n` frames into `bass`/`band` (stereo)
 /// and `click` (mono), then advance by `advance`. Returns the buffer frame the block
 /// starts at, or -1 (arrays untouched) when the live stream should play.

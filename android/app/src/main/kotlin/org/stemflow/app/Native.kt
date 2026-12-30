@@ -84,6 +84,9 @@ object Native {
     @JvmStatic external fun looperRead(
         h: Long, bass: FloatArray, band: FloatArray, extras: FloatArray, click: FloatArray, n: Int, advance: Int,
     ): Long
+    /** Before each block's looperRead: the live stream is at frame `live` with `avail` waiting.
+     *  How many of those to drop: they pass unheard while a loop plays or after a pause. */
+    @JvmStatic external fun looperFollow(h: Long, live: Long, avail: Int, block: Int): Int
     /** op: 0 back to live (on from the loop), 8 straight to live, 1 play, 2 shift a beats, 3 ends = beats a..b, 4 a bars, 5 beat a is bar 1,
      *  6 click a != 0, 7 re-decode with meter a and feel f */
     @JvmStatic external fun looperEdit(h: Long, op: Int, a: Int, b: Int, f: Float)
@@ -111,6 +114,9 @@ object Native {
     // panel the Loops screen draws. It takes over a looper from looperNew.
     @JvmStatic external fun deckNew(looper: Long, source: DeckSource, dir: String, meter: Int, feel: Float): Long
     @JvmStatic external fun deckFree(h: Long)
+    /** The input as it comes in (`len` interleaved stereo samples): that the player was
+     *  paused or played is noticed by its sound, at once. */
+    @JvmStatic external fun deckHear(h: Long, x: FloatArray, len: Int)
     /** The looper's handle, for the looper* calls (valid until deckFree). */
     @JvmStatic external fun deckLooper(h: Long): Long
     /** A panel line ("loop 4", "loop move 0 4", ...): null, or why it isn't a command. */

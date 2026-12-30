@@ -27,16 +27,28 @@ use std::sync::Mutex;
 const RATE: usize = 44_100;
 /// Minutes of stems kept for looping.
 pub const KEEP_S: usize = 150;
+/// Seconds of music kept through a longer pause than that, to play on with: more than
+/// what's heard can be behind the source.
+const KEPT_S: usize = 20;
 /// Seconds analysed per request (two network runs).
 const ANALYSE_S: usize = 60;
 /// Crossfade at the loop point: the end fades into the audio just before the start,
 /// so the wrap is as continuous as the music.
 const XFADE: usize = RATE / 100;
-/// Exact silence at least this long in the buffer is a paused source, skipped by the
-/// tail after a loop (music never has a quarter second of exact zeros).
+/// Silence at least this long in the buffer is a paused source, skipped by the
+/// tail after a loop or a pause (music never has a quarter second of exact zeros).
 const GAP_SKIP: i64 = RATE as i64 / 4;
+/// Fade when what's heard is paused, or plays on.
+const FADE: usize = RATE / 100;
+/// When a pause begins, the live stream waits this long before it's used up unheard: the
+/// source may be heard to stop and start again at slightly different delays, and what
+/// plays on afterwards can only join a live stream that isn't past it.
+const PAUSE_SLACK: usize = RATE * 3 / 2;
 /// Beat This! discards this many frames at either edge of a chunk.
 const BORDER: usize = 6;
+
+/// Audio the tail needs ahead of it to jump over a pause, beyond when the next block is due.
+const JUMP_MARGIN: i64 = RATE as i64 / 20;
 
 /// Values per frame, at most: target L R, band L R, then L R for each of a model's
 /// extra stems (`control::MAX_EXTRAS`; vocals with bass, ...). Target + band + extras is
@@ -132,6 +144,17 @@ impl Ring {
         self.last_push = n;
     }
 
+    /// Frames [from, to), which it must have.
+    fn copy(&self, from: u64, to: u64) -> Clip {
+        let ch = self.ch;
+        let mut data = Vec::with_capacity(ch * (to - from) as usize);
+        for f in from..to {
+            let k = ch * (f as usize % self.cap);
+            data.extend_from_slice(&self.data[k..k + ch]);
+        }
+        Clip { from, data, ch }
+    }
+
     fn oldest(&self) -> u64 {
         self.total.saturating_sub(self.cap as u64)
     }
@@ -216,6 +239,15 @@ fn mixed(v: &Frame) -> [f32; 2] {
     m
 }
 
+/// Nothing was playing: the source's mix is silent. Not that every stem is zero: where a
+/// pause begins and ends the model still sees music, and what it puts in one stem it takes
+/// out of another. (Rounding leaves up to 1 per stem.)
+fn silent(v: &Frame) -> bool {
+    mixed(v)
+        .iter()
+        .all(|x| x.abs() * 32767.0 <= (CH / 2) as f32 + 0.5)
+}
+
 /// The network's view of the analysed stretch, kept for re-decoding.
 struct Analysis {
     /// stem frame of 50 fps frame 0
@@ -255,8 +287,10 @@ struct State {
     a: usize,
     b: usize,
     playing: bool,
-    /// Paused by the person: the loop stays where it is, silent.
+    /// Paused by the person: the loop (or the tail) stays where it is, silent.
     held: bool,
+    /// What was read last had its sound, not a pause's silence (see `read`).
+    loud: bool,
     /// frames into the loop
     pos: usize,
     click: bool,
@@ -268,6 +302,23 @@ struct State {
     tail_wait: bool,
     /// how far the tail has looked for the end of a silent gap
     scanned: i64,
+    /// The buffer's total when the tail last read, and how many frames it has read since
+    /// that grew.
+    seen: i64,
+    since_push: i64,
+    /// The tail follows a loop, not a pause of the live stream.
+    after_loop: bool,
+    /// The tail may turn into the live stream from this frame on: past the source's own
+    /// pause, which live would play as the silence it was.
+    rejoin: Option<i64>,
+    /// The next frame of the live stream, as the player counts (see `follow`).
+    live: Option<i64>,
+    /// Live frames left to wait at the start of a pause (see PAUSE_SLACK), and how many
+    /// it has waited: made up for if the tail goes without joining the live stream.
+    slack: usize,
+    owed: usize,
+    /// What's still to be heard after a pause so long that the buffer is losing it.
+    kept: Option<Clip>,
     /// Practice speed (1 = as recorded), transposition in semitones, and whether a
     /// slower speed keeps the pitch (else it drops with the speed, like tape).
     speed: f32,
@@ -327,6 +378,15 @@ fn beat_offset(an: &Analysis, beats: &[f64]) -> Option<f64> {
 }
 
 impl State {
+    /// The buffer frame the loop or the tail is at.
+    fn position(&self) -> Option<i64> {
+        if !self.playing {
+            return self.tail;
+        }
+        let g = self.grid.as_ref()?;
+        Some(g.beats[self.a].round() as i64 + self.pos as i64)
+    }
+
     /// The loop's own tempo: the grid's is the whole analysed minute's, which can
     /// hold the song before (at another tempo).
     fn loop_bpm(&self) -> f32 {
@@ -459,6 +519,15 @@ impl Looper {
                 click: false,
                 finding: false,
                 tail: None,
+                loud: true,
+                seen: 0,
+                since_push: 0,
+                after_loop: false,
+                rejoin: None,
+                live: None,
+                slack: 0,
+                owed: 0,
+                kept: None,
                 tail_wait: false,
                 scanned: 0,
                 speed: 1.0,
@@ -476,7 +545,25 @@ impl Looper {
     /// Interleaved stereo stems, in play order, every frame (`extras`: a multi-stem
     /// model's other stems, none for a one-stem model).
     pub fn push(&self, bass: &[f32], band: &[f32], extras: &[&[f32]]) {
-        self.ring.lock().unwrap().push(bass, band, extras);
+        let mut st = self.state.lock().unwrap();
+        let mut ring = self.ring.lock().unwrap();
+        // Paused for minutes: the buffer is about to lose what plays when it's over.
+        if let Some(c) = st.tail.filter(|_| st.held && !st.playing) {
+            let next = (ring.total as usize + bass.len() / 2).saturating_sub(ring.cap);
+            if st.kept.is_none() && next as i64 > c && c >= ring.oldest() as i64 {
+                let to = ring.sound_end.min(c as u64 + (KEPT_S * RATE) as u64);
+                let to = to.max(c as u64);
+                st.kept = Some(ring.copy(c as u64, to));
+            }
+        }
+        drop(st);
+        ring.push(bass, band, extras);
+    }
+
+    /// Frame `f` of the buffer.
+    #[cfg(test)]
+    pub fn frame(&self, f: i64) -> Frame {
+        self.ring.lock().unwrap().at(f)
     }
 
     pub fn total(&self) -> u64 {
@@ -579,13 +666,7 @@ impl Looper {
             .saturating_sub((ANALYSE_S * RATE) as u64)
             .max(ring.oldest())
             .min(to);
-        let ch = ring.ch;
-        let mut data = Vec::with_capacity(ch * (to - from) as usize);
-        for f in from..to {
-            let k = ch * (f as usize % ring.cap);
-            data.extend_from_slice(&ring.data[k..k + ch]);
-        }
-        Clip { from, data, ch }
+        ring.copy(from, to)
     }
 
     /// Beat This! over a clip's mono mix.
@@ -1053,6 +1134,8 @@ impl Looper {
             .as_ref()
             .map(|g| g.beats[st.a].round() as i64 + st.pos as i64);
         st.tail = here;
+        st.after_loop = true;
+        st.rejoin = None;
         st.tail_wait = false;
         st.scanned = here.unwrap_or(0);
         Self::forget_loop(&mut st);
@@ -1105,10 +1188,110 @@ impl Looper {
         st.playing && st.held
     }
 
-    /// After a loop: the buffer playing on from it (see `go_live`).
+    /// After a loop or a pause: the buffer playing on from it (see `go_live`).
     pub fn tail_playing(&self) -> bool {
         let st = self.state.lock().unwrap();
         !st.playing && st.tail.is_some()
+    }
+
+    /// The tail follows a loop (after a pause it's just the music going on).
+    pub fn catching_up(&self) -> bool {
+        self.tail_playing() && self.state.lock().unwrap().after_loop
+    }
+
+    // Pausing without a loop: what's heard is seconds behind the source, so a pause that
+    // waited for the source's own silence to come through would be seconds late. Instead
+    // the buffer is held where it's heard, and plays on from there: the tail, which skips
+    // the silence in between.
+
+    /// Pause what's heard, now. False if nothing is, or a loop plays (`set_held`).
+    pub fn pause_live(&self) -> bool {
+        let mut st = self.state.lock().unwrap();
+        if st.playing {
+            return false;
+        }
+        if st.tail.is_none() {
+            let Some(at) = st.live else { return false };
+            st.tail = Some(at);
+            st.after_loop = false;
+            st.tail_wait = false;
+            st.scanned = at;
+            st.slack = PAUSE_SLACK;
+            st.loud = true;
+        }
+        st.rejoin = None;
+        st.kept = None;
+        st.held = true;
+        true
+    }
+
+    /// Play on after `pause_live`. By buffer frame `rejoin` the source is playing again.
+    pub fn resume_live(&self, rejoin: i64) {
+        let mut st = self.state.lock().unwrap();
+        if !st.playing {
+            st.held = false;
+            st.rejoin = Some(rejoin);
+        }
+    }
+
+    /// Play on after `pause_live`, but not what was on its way: the music has been moved
+    /// meanwhile. `from`: a buffer frame in the source's pause.
+    pub fn resume_afresh(&self, from: i64, rejoin: i64) {
+        let mut st = self.state.lock().unwrap();
+        if !st.playing && st.held {
+            st.held = false;
+            st.tail = Some(st.tail.unwrap_or(from).max(from));
+            st.scanned = from;
+            st.rejoin = Some(rejoin);
+        }
+    }
+
+    pub fn live_paused(&self) -> bool {
+        let st = self.state.lock().unwrap();
+        !st.playing && st.held && st.tail.is_some()
+    }
+
+    /// After a loop: the tail may turn into the live stream from frame `at` on.
+    pub fn rejoin_from(&self, at: i64) {
+        self.state.lock().unwrap().rejoin = Some(at);
+    }
+
+    /// The player, before it reads each block of `block` frames: its live stream is at
+    /// buffer frame `live`, with `avail` frames of it waiting. How many of those to drop
+    /// unheard: those that pass while a loop or the tail plays, or, when the tail has
+    /// caught up with the live stream, up to where the tail is (and it's live again).
+    pub fn follow(&self, live: i64, avail: usize, block: usize) -> usize {
+        let mut st = self.state.lock().unwrap();
+        st.live = Some(live);
+        let looping = st.playing && st.grid.is_some() && self.loop_len(&st) >= 2 * XFADE;
+        let tail = st.tail.filter(|_| !st.playing);
+        if let (Some(c), Some(from)) = (tail, st.rejoin) {
+            // (all in the live stream, with a block to look ahead in)
+            let there = c >= live && c + 2 * block as i64 <= live + avail as i64;
+            if !st.held && st.loud && !st.tail_wait && c >= from && there {
+                st.tail = None;
+                st.rejoin = None;
+                (st.slack, st.owed) = (0, 0);
+                st.live = Some(c);
+                return (c - live) as usize;
+            }
+        }
+        let mut drop = 0;
+        if tail.is_some() && st.slack > 0 {
+            let n = block.min(st.slack);
+            st.slack -= n;
+            st.owed += n;
+        } else if looping || tail.is_some() {
+            drop = if avail >= block { block } else { 0 };
+        }
+        // what it waited for in a pause, once that's over some other way
+        if tail.is_none() && st.owed > 0 {
+            let n = st.owed.min(avail.saturating_sub(drop + 2 * block));
+            drop += n;
+            (st.slack, st.owed) = (0, 0);
+        }
+        st.live = Some(live + drop as i64);
+        drop
     }
 
     fn loop_len(&self, st: &State) -> usize {
@@ -1131,27 +1314,62 @@ impl Looper {
         advance: usize,
     ) -> Option<i64> {
         let mut st = self.state.lock().unwrap();
-        if !st.playing && st.tail.is_some() {
-            return Some(self.read_tail(&mut st, bass, band, extras, click, n, advance));
+        if !st.held && st.loud {
+            return self.read_on(&mut st, bass, band, extras, click, n, advance);
         }
-        if !st.playing || st.grid.is_none() {
-            return None;
-        }
-        let len = self.loop_len(&st);
-        if len < 2 * XFADE {
-            return None;
-        }
-        if st.held {
-            // silence, and the loop stays where it is
+        // Paused: silence, and it stays where it is. The first block fades out over what
+        // came next, which is heard again when it plays on, fading in.
+        if st.held && !st.loud {
             for i in 0..n {
                 write(&[0.0; CH], i, bass, band, extras);
             }
             click[..n].fill(0.0);
-            let start = st.grid.as_ref().unwrap().beats[st.a].round() as i64;
-            return Some(start + st.pos as i64);
+            return st.position();
+        }
+        let out = st.held;
+        st.loud = !out;
+        let step = if out { 0 } else { advance };
+        let at = self.read_on(&mut st, bass, band, extras, click, n, step)?;
+        for i in 0..n {
+            let up = ((i + 1) as f32 / FADE as f32).min(1.0);
+            let g = if out { 1.0 - up } else { up };
+            for x in [&mut *bass, &mut *band] {
+                x[2 * i] *= g;
+                x[2 * i + 1] *= g;
+            }
+            for e in extras.iter_mut().filter(|e| e.len() >= 2 * i + 2) {
+                e[2 * i] *= g;
+                e[2 * i + 1] *= g;
+            }
+            click[i] *= g;
+        }
+        Some(at)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn read_on(
+        &self,
+        st: &mut State,
+        bass: &mut [f32],
+        band: &mut [f32],
+        extras: &mut [Vec<f32>],
+        click: &mut [f32],
+        n: usize,
+        advance: usize,
+    ) -> Option<i64> {
+        if !st.playing && st.tail.is_some() {
+            return Some(self.read_tail(st, bass, band, extras, click, n, advance));
+        }
+        let len = self.loop_len(st);
+        if !st.playing || len < 2 * XFADE {
+            // the live stream's block plays
+            if let Some(f) = &mut st.live {
+                *f += advance as i64;
+            }
+            return None;
         }
         if !st.plain() {
-            return self.read_stretched(&mut st, len, bass, band, extras, click, n, advance);
+            return self.read_stretched(st, len, bass, band, extras, click, n, advance);
         }
         if st.stretch.is_some() {
             st.resync();
@@ -1287,8 +1505,8 @@ impl Looper {
         st.keep_pitch = keep_pitch;
     }
 
-    /// The tail: the buffer from the cursor on, skipping stretches of exact silence (a
-    /// paused source: the separator sends zeros) once there is sound after them, and
+    /// The tail: the buffer from the cursor on, skipping stretches of silence (a
+    /// paused source) once there is sound after them, and
     /// waiting (silence) where the buffer hasn't caught up.
     #[allow(clippy::too_many_arguments)]
     fn read_tail(
@@ -1303,12 +1521,36 @@ impl Looper {
     ) -> i64 {
         let ring = self.ring.lock().unwrap();
         let total = ring.total as i64;
-        let mut c = st.tail.unwrap().max(ring.oldest() as i64);
+        let oldest = ring.oldest() as i64;
+        let kept = st.kept.take();
+        let mut c = st.tail.unwrap();
+        if let Some(k) = kept.filter(|_| c < oldest) {
+            // then on into the buffer, which has the rest of the pause
+            let end = k.from as i64 + k.frames() as i64;
+            let on = |f: i64| if f < end { f } else { f.max(oldest) };
+            for i in 0..n {
+                let f = on(c + i as i64);
+                let v = if f < end { k.at(f) } else { ring.at(f) };
+                write(&v, i, bass, band, extras);
+            }
+            click[..n].fill(0.0);
+            let first = c;
+            c = on(c + advance as i64);
+            if c < end {
+                st.kept = Some(k);
+            }
+            st.tail = Some(c);
+            return first;
+        }
+        c = c.max(oldest);
         let first = c;
         click[..n].fill(0.0);
         // Caught up with the newest audio: blocks would play as they arrive, and any
         // unevenness in their arrival would be heard. Wait for a margin once instead.
         let margin = (ring.last_push + TAIL_MARGIN).max(n) as i64;
+        if st.seen != total {
+            (st.seen, st.since_push) = (total, 0);
+        }
         let ahead = total - c;
         if ahead < n as i64 {
             st.tail_wait = true;
@@ -1321,20 +1563,35 @@ impl Looper {
             return first;
         }
         st.tail_wait = false;
+        st.since_push += advance as i64;
         for i in 0..n {
             if i == advance {
                 st.tail = Some(c);
             }
             let mut v = if c < total { ring.at(c) } else { [0.0; CH] };
-            if c < total && v == [0.0; CH] {
+            if c < total && silent(&v) {
                 // a silent stretch: where does it end?
                 let mut j = st.scanned.max(c);
-                while j < total && ring.at(j) == [0.0; CH] {
+                while j < total && silent(&ring.at(j)) {
                     j += 1;
                 }
                 st.scanned = j;
                 if j < total && j - c >= GAP_SKIP {
                     c = j; // sound again after a pause: jump over the pause
+                           // (the next block comes a block's length after the last one)
+                    let next = (ring.last_push as i64 - st.since_push).max(0);
+                    if total - c < next + JUMP_MARGIN {
+                        // Too little of it yet to go on without a hole: wait here.
+                        // (Before `advance`, the next block looks again.)
+                        st.tail_wait = i < advance;
+                        for k in i..n {
+                            write(&[0.0; CH], k, bass, band, extras);
+                        }
+                        if i < advance {
+                            st.tail = Some(c);
+                        }
+                        return first;
+                    }
                     v = ring.at(c);
                 } else if j >= total && j - c >= GAP_SKIP {
                     write(&[0.0; CH], i, bass, band, extras); // still paused: wait here
@@ -1783,7 +2040,11 @@ mod tests {
             l.read(&mut b, &mut r, &mut [], &mut c, n, n);
         }
         assert!(b.iter().all(|&v| v == 0.0));
-        // the source plays again: straight into it, the pause skipped
+        // the source plays again: into it once there's enough to go on, the pause skipped
+        // (what its stems have there cancels out: the mix is silent)
+        l.push(&mk(RATE / 2, 0.01), &mk(RATE / 2, -0.01), &[]);
+        l.read(&mut b, &mut r, &mut [], &mut c, n, n);
+        assert!(b.iter().all(|&v| v == 0.0));
         l.push(&mk(RATE / 2, 0.25), &mk(RATE / 2, 0.0), &[]);
         let at = l.read(&mut b, &mut r, &mut [], &mut c, n, n).unwrap();
         assert!(at >= RATE as i64, "still before the pause: {at}");
