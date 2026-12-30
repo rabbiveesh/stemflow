@@ -27,8 +27,8 @@ jobs:
       - run: cargo clippy --all-targets -- -D warnings
       # The CUDA path is compile-checked only; there's no GPU on the runner.
       - run: cargo clippy --all-targets --features cuda -- -D warnings
-      # Every test, in two goes: the live ones play in real time, and fail when the
-      # simulated sessions keep the runner too busy to wake their threads.
+      # Every test, in two goes: the live ones play in real time, so they don't
+      # share the runner with the simulated sessions, which keep it busy.
       - run: cargo test --release -- --skip live_tests
       - run: cargo test --release live_tests
 
@@ -120,8 +120,8 @@ jobs:
       - run: cargo clippy --all-targets -- -D warnings
       # The CUDA path is compile-checked only, as on Linux.
       - run: cargo clippy --all-targets --features cuda -- -D warnings
-      # Every test, in two goes: the live ones play in real time, and fail when the
-      # simulated sessions keep the runner too busy to wake their threads.
+      # Every test, in two goes: the live ones play in real time, so they don't
+      # share the runner with the simulated sessions, which keep it busy.
       - run: cargo test --release -- --skip live_tests
       - run: cargo test --release live_tests
       # The tray app, and pictures of its windows (drawn by Windows' software DirectX).
@@ -229,8 +229,8 @@ jobs:
           components: clippy
       - uses: Swatinem/rust-cache@v2
       - run: cargo clippy --all-targets -- -D warnings
-      # Every test, in two goes: the live ones play in real time, and fail when the
-      # simulated sessions keep the runner too busy to wake their threads.
+      # Every test, in two goes: the live ones play in real time, so they don't
+      # share the runner with the simulated sessions, which keep it busy.
       - run: cargo test --release -- --skip live_tests
       - run: cargo test --release live_tests
       - name: Menu bar app compiles

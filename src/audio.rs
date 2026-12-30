@@ -872,8 +872,20 @@ mod live_tests {
         }
     }
 
+    /// To the moment: a device keeps time, and a model computes. One long sleep can end
+    /// far too late (290 ms took 360 on the Mac runner), so in many short ones.
     fn wait_until(t: Instant) {
-        std::thread::sleep(t.saturating_duration_since(Instant::now()));
+        loop {
+            let left = t.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return;
+            }
+            std::thread::sleep(left.min(Duration::from_millis(5)));
+        }
+    }
+
+    fn work_for(ms: u64) {
+        wait_until(Instant::now() + Duration::from_millis(ms));
     }
 
     /// Everything played: when each block was heard, and its left channel.
@@ -907,7 +919,7 @@ mod live_tests {
         fn separate(&mut self, mix: &[f32]) -> Result<Vec<f32>> {
             self.runs += 1;
             let slow = self.runs == self.slow.0;
-            std::thread::sleep(Duration::from_millis(if slow { self.slow.1 } else { 100 }));
+            work_for(if slow { self.slow.1 } else { 100 });
             Ok(mix.to_vec())
         }
     }
@@ -922,7 +934,7 @@ mod live_tests {
         fn separate(&mut self, mix: &[f32]) -> Result<Vec<f32>> {
             self.0 += 1;
             let more = [0, 0, 20, 40].get(self.0 - 1).unwrap_or(&0);
-            std::thread::sleep(Duration::from_millis(250 + more));
+            work_for(250 + more);
             Ok(mix.to_vec())
         }
     }
