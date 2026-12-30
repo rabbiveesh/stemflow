@@ -566,12 +566,22 @@ impl Core {
             let seen = self
                 .songs
                 .observe(Anchor::new(f, n.ms, n.song.clone(), self.t));
+            if prev.is_none() {
+                // What came just before the player first said where it was can't be
+                // placed in the song: a loop moved back into it couldn't be saved or
+                // extended any more. (Found by a random session, 2026-12-30.)
+                self.looper.mark_gap((f - 2 * SRATE).max(0), f);
+            }
             if let Some(s) = seen {
                 eprintln!("songmap: break at frame {}: {}", s.gap_to, s.why);
                 if s.gap_to > s.gap_from {
                     self.looper.mark_gap(s.gap_from, s.gap_to);
                 }
-                if !self.ours_song(&n.song) && s.why.starts_with("next song") {
+                // (whatever else broke it: a skip just after we seeked, or while it was
+                // paused, is a skip; but one it told of while paused is old news)
+                let told = self.now.as_ref().is_some_and(|o| o.song.same(&n.song));
+                let next = !told && prev.as_ref().is_some_and(|p| !p.song.same(&n.song));
+                if !self.ours_song(&n.song) && next {
                     // played to its end, or skipped?
                     let len = self
                         .now
@@ -579,9 +589,14 @@ impl Core {
                         .filter(|o| prev.as_ref().is_some_and(|p| o.song.same(&p.song)))
                         .map_or(0, |o| o.len_ms);
                     let natural = len > 0
-                        && prev
-                            .as_ref()
-                            .is_some_and(|p| p.ms + (self.t - p.at) >= len - 2_500);
+                        && prev.as_ref().is_some_and(|p| {
+                            // where it was, or where we sent it since
+                            let (ms, at) = match self.since {
+                                Some(t) if t > p.at => (self.from_ms, t),
+                                _ => (p.ms, p.at),
+                            };
+                            ms + (self.t - at) >= len - 2_500
+                        });
                     ext = Some(External::NextSong { natural });
                 } else if !self.expected(Expected::Jump) && s.why.starts_with("song at") {
                     ext = Some(External::Seeked);

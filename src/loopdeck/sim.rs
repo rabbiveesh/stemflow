@@ -1253,6 +1253,10 @@ mod random {
         silent_since: Option<i64>,
         /// The loop was paused as of the last step (whose block came before its events).
         held: bool,
+        /// How far behind the player what's heard may be (ms): what was buffered plays on
+        /// once a play is noticed, so each may add as long as the player goes unasked (a
+        /// second here; the app asks at once, when it hears it).
+        late: i64,
     }
 
     impl Rules {
@@ -1326,7 +1330,13 @@ mod random {
                 if s.t >= t0 + s.poll_ms + 600 {
                     match heard {
                         None => {
-                            prop_assert!(!playing, "silence while the player plays, at {}", s.t)
+                            // (a moment of it as it starts: the stream may be a few blocks behind)
+                            let quiet = self.silent_since.map_or(0, |t| s.t - t);
+                            prop_assert!(
+                                !playing || quiet < 200,
+                                "silence while the player plays, at {}",
+                                s.t
+                            )
                         }
                         // (the block in which the next track began is heard as the
                         // last of the one before)
@@ -1339,7 +1349,7 @@ mod random {
                             );
                             prop_assert_eq!(i, cur, "another song than the player's, at {}", s.t);
                             prop_assert!(
-                                (h - ms).abs() <= 1_200,
+                                (h - ms).abs() <= self.late,
                                 "heard {} but the player is at {}, at {}",
                                 h,
                                 ms,
@@ -1374,6 +1384,7 @@ mod random {
             mapped: false,
             silent_since: None,
             held: false,
+            late: 1_200,
         };
         let trace = std::env::var("SIM_TRACE").is_ok();
         for a in acts {
@@ -1394,6 +1405,7 @@ mod random {
             }
             // what the person does in the player (that changes anything)
             let was_playing = s.player().2;
+            let was_tail = s.core.state().tail;
             let user = match a {
                 Act::Skip => true,
                 // a seek by less than the song map's tolerance can't be told from
@@ -1415,6 +1427,13 @@ mod random {
                 Act::Seek(ms) => s.p.lock().unwrap().ms = ms as f64,
                 Act::Pause => s.p.lock().unwrap().playing = false,
                 Act::Play => s.p.lock().unwrap().playing = true,
+            }
+            if user && matches!(a, Act::Play) {
+                rules.late += s.poll_ms;
+            }
+            if matches!(a, Act::Pause | Act::PlayPause) && was_tail {
+                // the buffer after a loop, as far behind as the loop was: it's kept
+                rules.late = 100_000;
             }
             if user && s.core.mode_name() == "live" {
                 rules.synced_after = Some(s.t);
@@ -1439,6 +1458,64 @@ mod random {
             }
         }
         Ok(())
+    }
+
+    /// Paused in what's still buffered after a loop, by its own button: it plays on from
+    /// there, as far behind the player as the loop was (a random session, 2026-12-30).
+    #[test]
+    fn a_pause_after_a_loop_plays_on_from_the_buffer() {
+        use Act::*;
+        session(vec![Loop(1), Live, PlayPause, Play, Move(0, 0)]).unwrap();
+    }
+
+    /// Skipped while paused: told of once, not again when it plays (which dropped what
+    /// was just buffered: a random session, 2026-12-30).
+    #[test]
+    fn a_skip_while_paused_is_told_once() {
+        use Act::*;
+        session(vec![
+            PlayPause,
+            Wait(7500),
+            Play,
+            Move(0, 15),
+            Move(4, 7),
+            Pause,
+            Skip,
+            PlayPause,
+        ])
+        .unwrap();
+    }
+
+    /// A loop's start moved back to before the player first said where it was: it fell
+    /// out of the song map (a random session, 2026-12-30).
+    #[test]
+    fn a_loop_moved_back_to_the_first_sound_stays_in_the_song() {
+        use Act::*;
+        session(vec![
+            Loop(8),
+            Repair,
+            Wait(550),
+            Live,
+            Loop(8),
+            Move(-2, 15),
+        ])
+        .unwrap();
+    }
+
+    /// Skipped just after the deck sought in the song (the media key had played a loop on,
+    /// and its next phrase was fetched again): the seek hid the skip, and the loop played
+    /// on (found by a random session, 2026-12-30).
+    #[test]
+    fn a_skip_right_after_our_seek_is_a_skip() {
+        use Act::*;
+        let acts = vec![Loop(8), Pause, Move(0, 0), Play, Skip, Wait(11_340)];
+        for first in [0, 200, 500, 700, 900] {
+            let mut a = vec![Live, Wait(first)];
+            a.extend(acts.clone());
+            for behind in [0, 7 * SR / 2] {
+                session_behind(a.clone(), behind).unwrap();
+            }
+        }
     }
 
     /// (found by a random session, 2026-12-27)
